@@ -19,9 +19,11 @@
  function queueSpeech(text){
   text=cleanSpeech(text);
   if(!/[\p{L}\p{N}]/u.test(text)||document.hidden||!$('#autoSpeak').checked||!service.tts)return;
-  while(text.length>96){
-   const end=Math.max(text.lastIndexOf('。',95),text.lastIndexOf('！',95),text.lastIndexOf('？',95),text.lastIndexOf('，',95));
-   const cut=end>=48?end+1:96;
+  const maxSegment=24;
+  while(text.length>maxSegment){
+   const end=Math.max(...Array.from('。！？；\n，、').map(mark=>text.lastIndexOf(mark,maxSegment-1)));
+   let cut=end>=Math.floor(maxSegment/2)?end+1:maxSegment;
+   if(/[\ud800-\udbff]/.test(text[cut-1]))cut--;
    speechTasks.push(text.slice(0,cut));text=text.slice(cut);
   }
   if(text.trim())speechTasks.push(text);

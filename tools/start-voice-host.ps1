@@ -2,7 +2,9 @@ param(
   [Parameter(Mandatory)][string]$CredentialFile,
   [Parameter(Mandatory)][string]$Python,
   [Parameter(Mandatory)][string]$Model,
-  [Parameter(Mandatory)][string]$Node
+  [Parameter(Mandatory)][string]$Node,
+  [ValidateSet('1b7','0b6')][string]$ExpectedSize='1b7',
+  [ValidateRange(1,32)][int]$Threads=6
 )
 $ErrorActionPreference='Stop'
 $mutex=[Threading.Mutex]::new($false,'Local\DetishuoVoice05Host')
@@ -21,7 +23,7 @@ try {
   }
   $script=Join-Path $PSScriptRoot '../src/voice-host.mjs'
   while($true){
-    & $Node $script $Python $Model
+    & $Node $script $Python $Model $ExpectedSize $Threads
     Start-Sleep -Seconds 10
   }
 }finally{$mutex.ReleaseMutex();$mutex.Dispose()}

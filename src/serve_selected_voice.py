@@ -8,6 +8,8 @@ def main():
     p.add_argument('--model',required=True)
     p.add_argument('--port',type=int,default=4191)
     p.add_argument('--host',default='127.0.0.1')
+    p.add_argument('--expected-size',choices=('0b6','1b7'))
+    p.add_argument('--threads',type=int,default=3)
     args=p.parse_args()
     token=os.environ.get('ADE_TTS_TOKEN','')
     if len(token)<24: raise SystemExit('Set ADE_TTS_TOKEN to a random secret of at least 24 characters.')
@@ -20,8 +22,13 @@ def main():
     reference=root/manifest['reference']
     if hashlib.sha256(reference.read_bytes()).hexdigest()!=manifest['reference_sha256']:
         raise SystemExit('Reference hash mismatch')
-    torch.set_num_threads(3)
+    torch.set_num_threads(args.threads)
+    torch.set_num_interop_threads(1)
     model=Qwen3TTSModel.from_pretrained(args.model,device_map='cpu',dtype=torch.float32,attn_implementation='sdpa')
+    size=model.model.tts_model_size
+    if model.model.tts_model_type!='base' or (args.expected_size and size!=args.expected_size):
+        raise SystemExit('Unexpected Qwen3-TTS checkpoint type or size')
+    engine=f'qwen3-tts-{size}-base'
     prompt=model.create_voice_clone_prompt(ref_audio=str(reference),ref_text=manifest['reference_text'])
     lock=threading.Lock()
     cache={}
@@ -30,9 +37,10 @@ def main():
         def respond(self,status,body,kind='application/json'):
             self.send_response(status);self.send_header('Content-Type',kind)
             self.send_header('Cache-Control','no-store');self.send_header('X-Ade-Voice','05-Y07')
+            self.send_header('X-Ade-Engine',engine)
             self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
         def do_GET(self):
-            self.respond(200,b'{"ready":true,"voice":"05","voice_id":"Y07"}')
+            self.respond(200,json.dumps({'ready':True,'voice':'05','voice_id':'Y07','engine':engine}).encode())
         def do_POST(self):
             if self.path!='/tts': self.respond(404,b'{}');return
             if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+token):
@@ -47,6 +55,8 @@ def main():
             if not lock.acquire(blocking=False):self.respond(429,b'{}');return
             try:
                 with torch.inference_mode():
+                    seed=int.from_bytes(hashlib.sha256(text.strip().encode()).digest()[:4],'big')
+                    torch.manual_seed(seed)
                     waves,rate=model.generate_voice_clone(text=text.strip(),language='Chinese',voice_clone_prompt=prompt,max_new_tokens=2048,top_p=.9,temperature=.8)
                 audio=np.asarray(waves[0],dtype=np.float32).reshape(-1)
                 if not len(audio) or not np.isfinite(audio).all() or np.max(np.abs(audio))<.001:raise ValueError()
@@ -57,9 +67,11 @@ def main():
                 cache[text.strip()]=data
                 self.respond(200,data,'audio/wav')
             except (BrokenPipeError,ConnectionResetError):pass
-            except Exception:self.respond(503,b'{}')
+            except Exception as error:
+                print(f'{engine} synthesis failed: {type(error).__name__}',flush=True)
+                self.respond(503,b'{}')
             finally:lock.release()
-    print('05/Y07 synthesis ready on '+args.host+':'+str(args.port),flush=True)
+    print(f'05/Y07 {engine} synthesis ready on {args.host}:{args.port}',flush=True)
     ThreadingHTTPServer((args.host,args.port),Handler).serve_forever()
 
 if __name__=='__main__': main()

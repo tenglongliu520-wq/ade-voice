@@ -6,13 +6,17 @@ import {voiceIdentity,sharedVoiceKey,seal,unseal} from './server/ade-voice-envel
 
 const endpoint='https://limao-zhoudou-81.hybrid-klvvc-7155.chatgpt.site/api/ade/voice-host';
 const local='http://127.0.0.1:4193';
-const [python,model]=process.argv.slice(2);
+const [python,model,expectedSize='1b7',threads='6']=process.argv.slice(2);
+const engine=`qwen3-tts-${expectedSize}-base`;
 const token=process.env.ADE_VOICE_HOST_TOKEN;
 if(!python||!model||!token)throw Error('Missing voice host configuration');
 delete process.env.ADE_VOICE_HOST_TOKEN;
 const localToken=randomBytes(32).toString('hex');
 const identity=await voiceIdentity();
-const synthesizer=spawn(python,['-u',fileURLToPath(new URL('./serve_selected_voice.py',import.meta.url)),'--model',model,'--port','4193'],{
+const synthesizer=spawn(python,[
+  '-u',fileURLToPath(new URL('./serve_selected_voice.py',import.meta.url)),
+  '--model',model,'--port','4193','--expected-size',expectedSize,'--threads',threads
+],{
   windowsHide:true,stdio:['ignore','ignore','inherit'],env:{...process.env,ADE_TTS_TOKEN:localToken}
 });
 synthesizer.on('exit',()=>process.exit(1));
@@ -26,7 +30,7 @@ async function perform(job){
   const key=await sharedVoiceKey(identity.privateKey,job.peer);
   const text=new TextDecoder().decode(await unseal(key,job.id,job.payload));
   const response=await fetch(local+'/tts',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+localToken},body:JSON.stringify({text,voice:'05',voice_id:'Y07'}),signal:AbortSignal.timeout(140000)});
-  if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||!response.headers.get('Content-Type')?.startsWith('audio/wav'))throw Error('Synthesis failed');
+  if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||response.headers.get('X-Ade-Engine')!==engine||!response.headers.get('Content-Type')?.startsWith('audio/wav'))throw Error('Synthesis failed');
   const bytes=await response.arrayBuffer();
   if(bytes.byteLength<46||bytes.byteLength>1300000)throw Error('Invalid audio length');
   const payload=await seal(key,job.id,bytes);
@@ -35,7 +39,13 @@ async function perform(job){
 for(;;){
   try{
     const health=await fetch(local,{signal:AbortSignal.timeout(2000)});
-    if(health.ok&&(await health.json()).voice_id==='Y07')break;
+    if(health.ok){
+      const status=await health.json();
+      if(status.voice_id==='Y07'&&status.engine===engine){
+        console.log(`Voice synthesizer ready: ${engine}`);
+        break;
+      }
+    }
   }catch{}
   await sleep(1500);
 }
