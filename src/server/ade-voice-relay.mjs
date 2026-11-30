@@ -6,7 +6,7 @@ export async function liveVoice(db) {
 }
 export async function pullSynthesis(request,db,text) {
   const host=await liveVoice(db);
-  if(!host)return json({detail:'阿德的语音主机暂时离线，文字回答已保留，恢复后可点重听。'},503);
+  if(!host)return json({detail:'阿德的语音主机暂时离线，文字回答已保留。'},503);
   const id=crypto.randomUUID(), identity=await voiceIdentity();
   const key=await sharedVoiceKey(identity.privateKey,host.peer);
   const payload=await seal(key,id,new TextEncoder().encode(text));
@@ -15,18 +15,18 @@ export async function pullSynthesis(request,db,text) {
     SELECT ?,?,?,?,'waiting',? WHERE (SELECT count(*) FROM ade_voice_job
       WHERE host=? AND state IN ('waiting','working') AND expires>?)<5`)
     .bind(id,host.peer,identity.publicKey,payload,now+35000,host.peer,now).run();
-  if(!written.meta.changes)return json({detail:'阿德正在朗读其他回答，请稍后重听。'},429);
+  if(!written.meta.changes)return json({detail:'阿德正在朗读其他回答，请稍后再试。'},429);
   try{
     while(Date.now()<deadline && !request.signal.aborted){
       await delay(3500);
       const result=await db.prepare("SELECT state,CASE WHEN state='done' THEN payload END AS payload,expires FROM ade_voice_job WHERE id=?").bind(id).first();
-      if(!result||result.expires<=Date.now())return json({detail:'阿德的语音排队超时，可以重听或使用设备声音。'},429);
+      if(!result||result.expires<=Date.now())return json({detail:'阿德的语音排队超时，请稍后再试。'},429);
       if(result.state==='waiting'||result.state==='working')continue;
-      if(result.state==='failed')return json({detail:'这段语音合成失败，请点击重听。'},503);
+      if(result.state==='failed')return json({detail:'这段语音合成失败，请稍后再试。'},503);
       const audio=await unseal(key,id,result.payload);
       return new Response(audio,{headers:{'Content-Type':'audio/wav','Cache-Control':'no-store','X-Ade-Voice':'05-Y07','X-Content-Type-Options':'nosniff'}});
     }
-    return json({detail:'本次语音等待超时，请点击重听。'},504);
+    return json({detail:'本次语音等待超时，请稍后再试。'},504);
   }finally{await db.prepare('DELETE FROM ade_voice_job WHERE id=?').bind(id).run();}
 }
 export async function handleVoiceHost(request,db,token) {

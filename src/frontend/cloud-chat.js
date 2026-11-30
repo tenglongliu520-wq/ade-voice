@@ -29,7 +29,7 @@
    let text=speechTasks.shift();speechAbort=new AbortController();
    try{
     if(!audioContext){const Context=window.AudioContext||window.webkitAudioContext;audioContext=new Context();}await audioContext.resume();
-    if(audioContext.state!=='running')throw Error('请点击回答下方的重听按钮，开启声音播放。');
+    if(audioContext.state!=='running')throw Error('请重新开启「回答时朗读」，再发送消息。');
     let response;
     const manifestResponse=await fetch('/voice-05/manifest.json',{signal:speechAbort.signal});
     if(!manifestResponse.ok)throw Error('阿德声线配置加载失败，请重试。');
@@ -49,7 +49,7 @@
      state('think','正在合成05号声音…');setStatus('正在准备阿德的声音。想马上听，可以点回答下方的“用设备声音朗读”。');
     }
     response=clip?await fetch(clip.src,{signal:speechAbort.signal}):await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text}),signal:speechAbort.signal});
-    if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.detail||'声音暂时未能播放，可稍后点击重听');}
+    if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.detail||'阿德的声音暂时无法播放，请稍后再试。');}
     const blob=await response.blob();if(sequence!==speechSequence)break;
     const buffer=await audioContext.decodeAudioData(await blob.arrayBuffer());if(sequence!==speechSequence)break;
     const source=audioContext.createBufferSource(),analyser=audioContext.createAnalyser();source.buffer=buffer;analyser.fftSize=256;source.connect(analyser);analyser.connect(audioContext.destination);avatar.analyser=analyser;
@@ -58,13 +58,12 @@
    }catch(error){
     if(sequence===speechSequence&&error.name!=='AbortError'){
      speechTasks=[];
-     setStatus(error.message||'语音暂时无法播放，可以重听或使用设备声音。');
+     setStatus(error.message||'语音暂时无法播放，可以使用设备声音。');
     }
    }
   }
   if(sequence===speechSequence){speechRunning=false;speechAbort=null;if(!busy)state('idle','还有什么想和我说的？');controls();resumeListening();}
  }
- function addReplay(entry,text){const button=document.createElement('button');button.type='button';button.className='replay';button.textContent='▷ 重听这条回答';button.onclick=()=>{unlockAudio();listening=false;stopSpeech();$('#autoSpeak').checked=true;queueSpeech(text);};entry.article.append(button);}
  function addDeviceRead(entry,text){
   const synthesis=window.speechSynthesis;
   if(!synthesis||!window.SpeechSynthesisUtterance)return;
@@ -105,9 +104,9 @@
    while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.delta){answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;}}}
    if(!answer.trim())throw Error('这次没有生成回答，请重试');
    history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);
-   addReplay(entry,answer);addDeviceRead(entry,answer);queueSpeech(answer);
+   addDeviceRead(entry,answer);queueSpeech(answer);
    if(!speechRunning&&!speechTasks.length)setStatus('回答完成，可以继续追问。');
-  }catch(error){failed=true;if(answer){history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);addReplay(entry,answer);addDeviceRead(entry,answer);}else{entry.body.textContent=error.name==='AbortError'?'已停止这次回答。':'这次没能完成回答，请再试一次。';input.value=[text,input.value].filter(Boolean).join('\n');}setStatus(error.name==='AbortError'?'已停止回答。':error.message);}
+  }catch(error){failed=true;if(answer){history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);addDeviceRead(entry,answer);}else{entry.body.textContent=error.name==='AbortError'?'已停止这次回答。':'这次没能完成回答，请再试一次。';input.value=[text,input.value].filter(Boolean).join('\n');}setStatus(error.name==='AbortError'?'已停止回答。':error.message);}
   finally{if(ticket===turn){busy=false;streamDone=true;controller=null;if(!speechRunning)state('idle','我在这里，慢慢来');controls();if(!failed)resumeListening();}}
  }
  function combineDraft(text){return [draftPrefix.trimEnd(),String(text||'').trim()].filter(Boolean).join('\n');}
