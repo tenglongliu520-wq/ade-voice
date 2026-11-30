@@ -29,6 +29,7 @@ def main():
     if model.model.tts_model_type!='base' or (args.expected_size and size!=args.expected_size):
         raise SystemExit('Unexpected Qwen3-TTS checkpoint type or size')
     engine=f'qwen3-tts-{size}-base'
+    profile='05-full-reference'
     prompt=model.create_voice_clone_prompt(ref_audio=str(reference),ref_text=manifest['reference_text'])
     lock=threading.Lock()
     cache={}
@@ -40,7 +41,7 @@ def main():
             self.send_header('X-Ade-Engine',engine)
             self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
         def do_GET(self):
-            self.respond(200,json.dumps({'ready':True,'voice':'05','voice_id':'Y07','engine':engine}).encode())
+            self.respond(200,json.dumps({'ready':True,'voice':'05','voice_id':'Y07','engine':engine,'profile':profile}).encode())
         def do_POST(self):
             if self.path!='/tts': self.respond(404,b'{}');return
             if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+token):
@@ -55,9 +56,12 @@ def main():
             if not lock.acquire(blocking=False):self.respond(429,b'{}');return
             try:
                 with torch.inference_mode():
-                    seed=int.from_bytes(hashlib.sha256(text.strip().encode()).digest()[:4],'big')
-                    torch.manual_seed(seed)
-                    waves,rate=model.generate_voice_clone(text=text.strip(),language='Chinese',voice_clone_prompt=prompt,max_new_tokens=2048,top_p=.9,temperature=.8)
+                    # Use the audition seed and limit sampling variation around the full reference.
+                    torch.manual_seed(181807)
+                    waves,rate=model.generate_voice_clone(
+                        text=text.strip(),language='Chinese',voice_clone_prompt=prompt,
+                        max_new_tokens=2048,top_p=.85,temperature=.65,subtalker_temperature=.65,
+                    )
                 audio=np.asarray(waves[0],dtype=np.float32).reshape(-1)
                 if not len(audio) or not np.isfinite(audio).all() or np.max(np.abs(audio))<.001:raise ValueError()
                 audio*=min(.1/max(float(np.sqrt(np.mean(audio*audio))),1e-6),.95/max(float(np.max(np.abs(audio))),1e-6))
@@ -71,7 +75,7 @@ def main():
                 print(f'{engine} synthesis failed: {type(error).__name__}',flush=True)
                 self.respond(503,b'{}')
             finally:lock.release()
-    print(f'05/Y07 {engine} synthesis ready on {args.host}:{args.port}',flush=True)
+    print(f'05/Y07 {engine} ({profile}) synthesis ready on {args.host}:{args.port}',flush=True)
     ThreadingHTTPServer((args.host,args.port),Handler).serve_forever()
 
 if __name__=='__main__': main()

@@ -19,32 +19,35 @@
  function queueSpeech(text){
   text=cleanSpeech(text);
   if(!/[\p{L}\p{N}]/u.test(text)||document.hidden||!$('#autoSpeak').checked||!service.tts)return;
-  const maxSegment=24;
-  while(text.length>maxSegment){
-   const end=Math.max(...Array.from('。！？；\n，、').map(mark=>text.lastIndexOf(mark,maxSegment-1)));
-   let cut=end>=Math.floor(maxSegment/2)?end+1:maxSegment;
-   if(/[\ud800-\udbff]/.test(text[cut-1]))cut--;
-   speechTasks.push(text.slice(0,cut));text=text.slice(cut);
-  }
-  if(text.trim())speechTasks.push(text);
+  speechTasks.push(text);
   consumeSpeech();
  }
  async function consumeSpeech(){
   if(speechRunning||!speechTasks.length)return;
   speechRunning=true;listening=false;const sequence=speechSequence;controls();
   while(speechTasks.length&&sequence===speechSequence){
-   const text=speechTasks.shift();speechAbort=new AbortController();
+   let text=speechTasks.shift();speechAbort=new AbortController();
    try{
     if(!audioContext){const Context=window.AudioContext||window.webkitAudioContext;audioContext=new Context();}await audioContext.resume();
     if(audioContext.state!=='running')throw Error('请点击回答下方的重听按钮，开启声音播放。');
-    state('think','正在合成05号声音…');setStatus('正在准备阿德的声音。想马上听，可以点回答下方的“用设备声音朗读”。');
     let response;
     const manifestResponse=await fetch('/voice-05/manifest.json',{signal:speechAbort.signal});
     if(!manifestResponse.ok)throw Error('阿德声线配置加载失败，请重试。');
     const manifest=await manifestResponse.json();
-    const normalize=value=>value.replace(/\s+/g,'').replace(/[“”]/g,'"');
+    if(sequence!==speechSequence)break;
+    const normalize=value=>value.replace(/\s+/g,'').replace(/[“”]/g,'"').replace(/^"(.+)"$/,'$1');
     if(manifest.voice!=='05'||manifest.voice_id!=='Y07')throw Error('阿德声线配置不正确。');
     const clip=manifest.clips.find(item=>normalize(item.text)===normalize(text));
+    if(!clip){
+     const maxSegment=24;
+     if(text.length>maxSegment){
+      const end=Math.max(...Array.from('。！？；\n，、').map(mark=>text.lastIndexOf(mark,maxSegment-1)));
+      let cut=end>=Math.floor(maxSegment/2)?end+1:maxSegment;
+      if(/[\ud800-\udbff]/.test(text[cut-1]))cut--;
+      speechTasks.unshift(text.slice(cut));text=text.slice(0,cut);
+     }
+     state('think','正在合成05号声音…');setStatus('正在准备阿德的声音。想马上听，可以点回答下方的“用设备声音朗读”。');
+    }
     response=clip?await fetch(clip.src,{signal:speechAbort.signal}):await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text}),signal:speechAbort.signal});
     if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.detail||'声音暂时未能播放，可稍后点击重听');}
     const blob=await response.blob();if(sequence!==speechSequence)break;
