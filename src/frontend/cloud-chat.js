@@ -3,7 +3,7 @@
  const keyboardInput=window.adeInputMethod!=='legacy';
  const $=s=>document.querySelector(s),avatar=new CompanionAvatar($('#avatar')),log=$('#messages'),input=$('#input');
  let service={ready:false,asr:false,tts:false},history=[],busy=false,controller=null,turn=0,voiceMode=false,microphone=null,socket=null,listening=false;
- let audioContext=null,player=null,speechTasks=[],speechRunning=false,speechAbort=null,speechSequence=0,streamDone=true;
+ let audioContext=null,player=null,speechTasks=[],speechRunning=false,speechAbort=null,speechSequence=0,streamDone=true,speechEntry=null;
  let micStarting=false,recognitionFinishing=false,captureEpoch=0,draftPrefix='',partialText='',reviewPending=false,finishTimer=null,captureTimer=null;
  let recordedPcm=[],recordedBytes=0,asrAbort=null;
  const batchAsr=()=>window.adeBatchAsr===true;
@@ -13,18 +13,31 @@
  function addMessage(role,text){const article=document.createElement('article');article.className='message '+role;const label=document.createElement('small');label.textContent=role==='user'?'你':'阿德';const body=document.createElement('p');body.textContent=text;article.append(label,body);log.append(article);log.scrollTop=log.scrollHeight;return {article,body};}
  function resetRecognizer(){if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({reset:true}));}
  function resumeListening(){if(voiceMode&&!recognitionFinishing&&!busy&&streamDone&&!speechRunning&&!speechTasks.length){resetRecognizer();listening=true;state('listen','嗯，我在听，慢慢说');setStatus('正在录音，说完后转成文字；校对后由你点击发送。');}controls();}
- function stopSpeech(){speechSequence++;speechAbort?.abort();speechAbort=null;speechTasks=[];if(player){player.pause();player=null;}avatar.analyser=null;speechRunning=false;state('idle','我在这里，慢慢来');controls();}
+ function noteSpeech(entry,message){
+  if(!entry)return;
+  if(!entry.voiceNote){
+   entry.voiceNote=document.createElement('small');
+   entry.voiceNote.setAttribute('role','status');
+   entry.article.append(entry.voiceNote);
+  }
+  entry.voiceNote.textContent=message;
+  entry.voiceNote.hidden=!message;
+ }
+ function stopSpeech(){speechSequence++;speechAbort?.abort();speechAbort=null;speechTasks=[];noteSpeech(speechEntry,'');speechEntry=null;if(player){player.pause();player=null;}avatar.analyser=null;speechRunning=false;state('idle','我在这里，慢慢来');controls();}
  function unlockAudio(){try{if(!audioContext){const Context=window.AudioContext||window.webkitAudioContext;audioContext=new Context();}audioContext.resume().catch(()=>{});const source=audioContext.createBufferSource();source.buffer=audioContext.createBuffer(1,1,22050);source.connect(audioContext.destination);source.start();}catch{}}
  function cleanSpeech(text){return text.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/[*#`]/g,'').trim();}
- function queueSpeech(text){
+ function queueSpeech(text,entry=null){
   text=cleanSpeech(text);
-  if(!/[\p{L}\p{N}]/u.test(text)||document.hidden||!$('#autoSpeak').checked||!service.tts)return;
+  if(!/[\p{L}\p{N}]/u.test(text)||document.hidden||!$('#autoSpeak').checked||!service.tts)return false;
+  speechEntry=entry;
+  noteSpeech(entry,'正在准备阿德的 05 号声音，准备好会自动播放。');
   speechTasks.push(text);
   consumeSpeech();
+  return true;
  }
  async function consumeSpeech(){
   if(speechRunning||!speechTasks.length)return;
-  speechRunning=true;listening=false;const sequence=speechSequence;controls();
+  speechRunning=true;listening=false;const sequence=speechSequence;let failed=false;controls();
   while(speechTasks.length&&sequence===speechSequence){
    let text=speechTasks.shift();speechAbort=new AbortController();
    try{
@@ -46,7 +59,8 @@
       if(/[\ud800-\udbff]/.test(text[cut-1]))cut--;
       speechTasks.unshift(text.slice(cut));text=text.slice(0,cut);
      }
-     state('think','正在合成05号声音…');setStatus('正在准备阿德的声音。想马上听，可以点回答下方的“用设备声音朗读”。');
+     state('think','正在合成05号声音…');setStatus('正在准备阿德的声音，准备好会自动播放。');
+     noteSpeech(speechEntry,'正在准备阿德的 05 号声音，准备好会自动播放。');
     }
     response=clip?await fetch(clip.src,{signal:speechAbort.signal}):await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text}),signal:speechAbort.signal});
     if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.detail||'阿德的声音暂时无法播放，请稍后再试。');}
@@ -54,15 +68,18 @@
     const buffer=await audioContext.decodeAudioData(await blob.arrayBuffer());if(sequence!==speechSequence)break;
     const source=audioContext.createBufferSource(),analyser=audioContext.createAnalyser();source.buffer=buffer;analyser.fftSize=256;source.connect(analyser);analyser.connect(audioContext.destination);avatar.analyser=analyser;
     const current={pause:()=>{try{source.stop();}catch{}}};player=current;const segmentAbort=speechAbort;
-    try{await new Promise((resolve,reject)=>{source.onended=resolve;segmentAbort.signal.addEventListener('abort',()=>{current.pause();resolve();},{once:true});try{source.start();state('talk','阿德正在回答…');setStatus('正在朗读，可以随时停止。');}catch(e){reject(e);}});}finally{source.disconnect();analyser.disconnect();if(player===current)player=null;if(avatar.analyser===analyser)avatar.analyser=null;}
+    try{await new Promise((resolve,reject)=>{source.onended=resolve;segmentAbort.signal.addEventListener('abort',()=>{current.pause();resolve();},{once:true});try{source.start();state('talk','阿德正在回答…');noteSpeech(speechEntry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');}catch(e){reject(e);}});}finally{source.disconnect();analyser.disconnect();if(player===current)player=null;if(avatar.analyser===analyser)avatar.analyser=null;}
    }catch(error){
     if(sequence===speechSequence&&error.name!=='AbortError'){
+     failed=true;
      speechTasks=[];
-     setStatus(error.message||'语音暂时无法播放，可以使用设备声音。');
+     const message=error.message||'阿德语音暂时无法播放。';
+     noteSpeech(speechEntry,message);setStatus(message);
+     if(speechEntry)addDeviceRead(speechEntry,speechEntry.body.textContent);
     }
    }
   }
-  if(sequence===speechSequence){speechRunning=false;speechAbort=null;if(!busy)state('idle','还有什么想和我说的？');controls();resumeListening();}
+  if(sequence===speechSequence){if(!failed)noteSpeech(speechEntry,'');speechEntry=null;speechRunning=false;speechAbort=null;if(!busy)state('idle','还有什么想和我说的？');controls();resumeListening();}
  }
  function addDeviceRead(entry,text){
   const synthesis=window.speechSynthesis;
@@ -104,7 +121,7 @@
    while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.delta){answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;}}}
    if(!answer.trim())throw Error('这次没有生成回答，请重试');
    history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);
-   addDeviceRead(entry,answer);queueSpeech(answer);
+   if(!queueSpeech(answer,entry))addDeviceRead(entry,answer);
    if(!speechRunning&&!speechTasks.length)setStatus('回答完成，可以继续追问。');
   }catch(error){failed=true;if(answer){history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);addDeviceRead(entry,answer);}else{entry.body.textContent=error.name==='AbortError'?'已停止这次回答。':'这次没能完成回答，请再试一次。';input.value=[text,input.value].filter(Boolean).join('\n');}setStatus(error.name==='AbortError'?'已停止回答。':error.message);}
   finally{if(ticket===turn){busy=false;streamDone=true;controller=null;if(!speechRunning)state('idle','我在这里，慢慢来');controls();if(!failed)resumeListening();}}
