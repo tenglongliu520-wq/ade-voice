@@ -1,0 +1,130 @@
+[
+  {
+    "file": "ade-table.mp3",
+    "line": "先接这份心意，再举你的茶。",
+    "video_audio_start_seconds": 7.58,
+    "word_boundaries": [
+      {
+        "type": "WordBoundary",
+        "offset": 942500,
+        "duration": 2544160,
+        "text": "先"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 3486660,
+        "duration": 885000,
+        "text": "接"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 4482500,
+        "duration": 884580,
+        "text": "这"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 5367080,
+        "duration": 1106250,
+        "text": "份"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 6584160,
+        "duration": 4867080,
+        "text": "心意"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 14548750,
+        "duration": 1880410,
+        "text": "再"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 16429160,
+        "duration": 995410,
+        "text": "举"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 17535410,
+        "duration": 885000,
+        "text": "你"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 18420410,
+        "duration": 663750,
+        "text": "的"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 19084160,
+        "duration": 2765410,
+        "text": "茶"
+      }
+    ]
+  },
+  {
+    "file": "ade-outro.mp3",
+    "line": "难开口的话，来得体说，先练一句。",
+    "video_audio_start_seconds": 26.9,
+    "word_boundaries": [
+      {
+        "type": "WordBoundary",
+        "offset": 946250,
+        "duration": 2008750,
+        "text": "难"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 3067080,
+        "duration": 2678750,
+        "text": "开口"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 5857080,
+        "duration": 3906250,
+        "text": "的话"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 12330410,
+        "duration": 3459580,
+        "text": "来得体"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 15790000,
+        "duration": 3236660,
+        "text": "说"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 21147500,
+        "duration": 2566660,
+        "text": "先"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 23714160,
+        "duration": 1339160,
+        "text": "练"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 25165000,
+        "duration": 781250,
+        "text": "一"
+      },
+      {
+        "type": "WordBoundary",
+        "offset": 25946250,
+        "duration": 2120410,
+        "text": "句"
+      }
+    ]
+  }
+]
