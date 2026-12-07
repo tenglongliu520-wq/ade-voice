@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {handleTts} from '../src/server/ade-tts.mjs';
 const request=text=>new Request('https://site.test/api/ade/tts',{method:'POST',headers:{origin:'https://site.test'},body:JSON.stringify({text})});
 const config={url:'https://voice.test/tts',token:'test-only'};
+const selectedLine='你好，我是阿德。不用急，慢慢说，我在听。不管什么事，我们一起想办法。';
 test('unconfigured service gives actionable status and never claims ready',async()=>{
  assert.equal((await (await handleTts(new Request('https://site.test/api/ade/tts'))).json()).ready,false);
  assert.equal((await handleTts(request('你好'))).status,503);
@@ -20,24 +21,76 @@ test('rejects invalid requests before synthesis',async()=>{
 test('wrong voice and provider failures cannot leak or play another voice',async()=>{
  for(const response of [new Response('secret',{status:500}),new Response('secret',{headers:{'Content-Type':'audio/wav','X-Ade-Voice':'other'}}),new Response('secret',{headers:{'Content-Type':'text/html','X-Ade-Voice':'05-Y07'}})]){const r=await handleTts(request('你好'),config,async()=>response);assert.ok(r.status>=500);assert.doesNotMatch(await r.text(),/secret|test-only/);}
 });
-function player(failure=false){
- const nodes=new Map(),calls=[];const node=()=>({textContent:'',checked:true,disabled:false,setAttribute(){},classList:{toggle(){}},parentElement:{classList:{toggle(){}}}});
- const document={hidden:false,querySelector(s){if(!nodes.has(s))nodes.set(s,node());return nodes.get(s)}};
- let played=0;class Context{state='running';resume(){return Promise.resolve()}createBuffer(){return {}}createBufferSource(){return {connect(){},disconnect(){},start(){played++;queueMicrotask(()=>this.onended?.())},stop(){this.onended?.()}}}createAnalyser(){return {connect(){},disconnect(){}}}decodeAudioData(){return Promise.resolve({})}}
+function player(failure=false,chat=null,holdPlayback=false){
+ const nodes=new Map(),calls=[],endings=[];const node=()=>({textContent:'',value:'',checked:true,disabled:false,append(){},setAttribute(){},classList:{toggle(){}},parentElement:{classList:{toggle(){}}}});
+ const document={hidden:false,createElement:node,querySelector(s){if(!nodes.has(s))nodes.set(s,node());return nodes.get(s)}};
+ let played=0;class Context{state='running';resume(){return Promise.resolve()}createBuffer(){return {}}createBufferSource(){return {connect(){},disconnect(){},start(){if(this.onended){played++;if(holdPlayback)endings.push(()=>this.onended());else queueMicrotask(()=>this.onended());}},stop(){this.onended?.()}}}createAnalyser(){return {connect(){},disconnect(){}}}decodeAudioData(){return Promise.resolve({})}}
  const source=fs.readFileSync(new URL('../src/frontend/cloud-chat.js',import.meta.url),'utf8');
- const prefix=source.slice(0,source.indexOf(' async function send('));
- const sandbox={window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,blob:async()=>({arrayBuffer:async()=>new ArrayBuffer(8)})}}};
- vm.runInNewContext(prefix+'service.tts=true;window.test={queueSpeech,stopSpeech};})();',sandbox);
- return {sandbox,calls,nodes,get played(){return played}};
+ new vm.Script(source); // The browser parses the entire chat script before starting playback.
+ const prefix=source.slice(0,source.indexOf(' function combineDraft('));
+ const sandbox={window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
+ vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
+ return {sandbox,calls,nodes,endings,get played(){return played}};
 }
 const settle=()=>new Promise(r=>setTimeout(r,20));
 test('player keeps prerecorded voice and synthesizes unseen AI text',async()=>{
  const p=player();p.sandbox.window.test.queueSpeech('新的AI回答');await settle();assert.ok(p.calls.some(c=>c.url==='/api/ade/tts'&&JSON.parse(c.options.body).text==='新的AI回答'));assert.equal(p.played,1);
  p.calls.length=0;p.sandbox.window.test.queueSpeech('预录回答');await settle();assert.ok(p.calls.some(c=>c.url==='/voice-05/clip.wav'));assert.ok(!p.calls.some(c=>c.url==='/api/ade/tts'));
 });
+
+test('the complete original 05 line uses its recording before synthesis splits long text',async()=>{
+ const p=player();
+ p.sandbox.window.test.queueSpeech('“'+selectedLine+'”');await settle();
+ assert.deepEqual(p.calls.map(c=>c.url),['/voice-05/manifest.json','/voice-05/reference.wav']);
+ assert.equal(p.played,1);
+});
 test('player surfaces service errors and honors disabled auto speak',async()=>{
  const p=player(true);p.sandbox.window.test.queueSpeech('新回答');await settle();assert.match(p.nodes.get('#status').textContent,/尚未连接/);assert.equal(p.played,0);
  p.calls.length=0;p.nodes.get('#autoSpeak').checked=false;p.sandbox.window.test.queueSpeech('不应朗读');await settle();assert.equal(p.calls.length,0);
+});
+
+test('automatic reading shows progress and offers device speech after a failure',async()=>{
+ const p=player(true), additions=[];
+ const entry={article:{append:node=>additions.push(node)},body:{textContent:'新回答'}};
+ p.sandbox.window.speechSynthesis={};
+ p.sandbox.window.SpeechSynthesisUtterance=class{};
+ assert.equal(p.sandbox.window.test.queueSpeech('新回答',entry),true);
+ assert.match(additions[0].textContent,/自动播放/);
+ assert.equal(additions.length,1);
+ await settle();
+ assert.match(additions[0].textContent,/尚未连接/);
+ assert.match(additions[1].textContent,/用设备声音朗读/);
+});
+
+test('first sentence is requested before text ends and second synthesis overlaps playback',async()=>{
+ let response;
+ const stream=new ReadableStream({start(controller){response=controller;}});
+ const encoder=new TextEncoder();
+ const event=packet=>response.enqueue(encoder.encode('data: '+JSON.stringify(packet)+'\n\n'));
+ const p=player(false,stream,true);
+ const answer='谢谢你想到我。我手上的工作还没完成，今天暂时帮不了你。明早如果还需要，我可以抽十分钟一起看看。';
+ const sent=p.sandbox.window.test.send('怎么回复同事？');
+ event({delta:'谢谢你想到我。'});await settle();
+ const segments=()=>p.calls.filter(c=>c.url==='/api/ade/tts').map(c=>JSON.parse(c.options.body).text);
+ assert.deepEqual(segments(),['谢谢你想到我。']);
+ assert.equal(p.played,1);
+ event({delta:answer.slice('谢谢你想到我。'.length)});event({done:true});response.close();
+ await sent;await settle();
+ assert.equal(p.played,1);
+ assert.equal(segments().length,2);
+ p.endings.shift()();await settle();p.endings.shift()();await settle();p.endings.shift()();
+ assert.equal(segments().join(''),answer);
+ const spoken=[],buttons=[];
+ const voice={lang:'zh-CN'};
+ p.sandbox.window.SpeechSynthesisUtterance=class{constructor(text){this.text=text}};
+ p.sandbox.window.speechSynthesis={getVoices:()=>[{lang:'en-US'},voice],speak:(utterance)=>{spoken.push(utterance);utterance.onstart();},cancel(){}};
+ p.sandbox.window.test.addDeviceRead({article:{append:b=>buttons.push(b)}},answer);
+ assert.equal(spoken.length,0);
+ assert.match(buttons[0].textContent,/设备声音/);
+ buttons[0].onclick();
+ assert.equal(spoken[0].text,answer);assert.equal(spoken[0].voice,voice);
+ spoken[0].onend();
+ assert.match(p.nodes.get('#status').textContent,/设备朗读完毕/);
 });
 
 test('Workers-compatible redirect mode never follows credentials to a new host',async()=>{
