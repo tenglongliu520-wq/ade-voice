@@ -21,3 +21,9 @@
 聊天接口按 SSE 返回 `delta` 和 `done`。普通回答在出现句界后提交首段，播当前段时预取下一段。断开的回答按失败处理。已匹配的预录问候由网关在 `delta` 上标记 `prerecorded: true`，网页将完整文本用于匹配清单。合成接口仍返回单段完整 WAV。
 
 Windows 常开主机可以用当前用户的登录计划任务启动已有脚本。凭据存放在代码目录之外，任务启动账户须能解密当前用户的 DPAPI 凭据。计划任务和脚本可以恢复进程退出，电脑关机或睡眠时网站仍会失去心跳。线上验收应发送清单外的新句子，并分别记录首字、首次播放和段间停顿。
+
+## Windows CPU 加速
+
+可选的原生 CPU 模式使用 `realtimetts-qwen-native-cpu==0.5.1` 和 Qwen3-TTS 0.6B Base Q8_0。模型转换发布版本为 `b7ee2e8c7459c3bea99da23e3d178125a7d1713c`。服务启动时校验 talker、tokenizer 以及 05 参考 WAV 的 SHA-256。原生模式预先提取完整 Y07 参考音的说话人特征和声学编码，沿用完整参考文本。 [模型来源](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/tree/b7ee2e8c7459c3bea99da23e3d178125a7d1713c)
+
+启动脚本的原生模式参数为 `-ExpectedSize 0b6 -NativeGgufDir <模型目录> -NativePythonPath <Python 包目录>`。可用 `-Threads 8` 从八线程开始实测。回退时使用原来的 PyTorch Base 模型路径和型号，并省略两个原生模式参数。语音服务保留 `05-Y07` 标识和 WAV 接口，健康接口用 `05-full-reference-native-q8` 区分运行方式。

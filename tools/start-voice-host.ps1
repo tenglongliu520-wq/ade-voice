@@ -4,7 +4,9 @@ param(
   [Parameter(Mandatory)][string]$Model,
   [Parameter(Mandatory)][string]$Node,
   [ValidateSet('1b7','0b6')][string]$ExpectedSize='1b7',
-  [ValidateRange(1,32)][int]$Threads=6
+  [ValidateRange(1,32)][int]$Threads=6,
+  [string]$NativeGgufDir,
+  [string]$NativePythonPath
 )
 $ErrorActionPreference='Stop'
 $mutex=[Threading.Mutex]::new($false,'Local\DetishuoVoice05Host')
@@ -21,6 +23,13 @@ try {
     $env:NODE_USE_ENV_PROXY='1'
     $env:NO_PROXY='127.0.0.1,localhost'
   }
+  if($NativeGgufDir){
+    if($ExpectedSize -ne '0b6'){throw 'Native Q8 requires ExpectedSize 0b6'}
+    $env:ADE_TTS_NATIVE_GGUF_DIR=(Resolve-Path -LiteralPath $NativeGgufDir).Path
+    if($NativePythonPath){
+      $env:PYTHONPATH=@((Resolve-Path -LiteralPath $NativePythonPath).Path,$env:PYTHONPATH) -join [IO.Path]::PathSeparator
+    }
+  }else{Remove-Item Env:ADE_TTS_NATIVE_GGUF_DIR -ErrorAction SilentlyContinue}
   $script=Join-Path $PSScriptRoot '../src/voice-host.mjs'
   while($true){
     & $Node $script $Python $Model $ExpectedSize $Threads

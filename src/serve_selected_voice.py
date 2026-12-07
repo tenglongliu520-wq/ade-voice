@@ -3,6 +3,74 @@ from pathlib import Path
 import argparse, hashlib, hmac, io, json, os, threading
 
 # Run using the existing Qwen3-TTS environment. No model or credentials in source.
+def torch_synth(args,reference,reference_text):
+    import torch
+    from qwen_tts import Qwen3TTSModel
+    torch.set_num_threads(args.threads)
+    torch.set_num_interop_threads(1)
+    model=Qwen3TTSModel.from_pretrained(args.model,device_map='cpu',dtype=torch.float32,attn_implementation='sdpa')
+    size=model.model.tts_model_size
+    if model.model.tts_model_type!='base' or (args.expected_size and size!=args.expected_size):
+        raise SystemExit('Unexpected Qwen3-TTS checkpoint type or size')
+    prompt=model.create_voice_clone_prompt(ref_audio=str(reference),ref_text=reference_text)
+    def synthesize(text):
+        with torch.inference_mode():
+            torch.manual_seed(181807)
+            waves,rate=model.generate_voice_clone(
+                text=text,language='Chinese',voice_clone_prompt=prompt,
+                max_new_tokens=2048,top_p=.85,temperature=.65,subtalker_temperature=.65,
+            )
+        return waves[0],rate
+    return synthesize,f'qwen3-tts-{size}-base','05-full-reference'
+
+
+def native_synth(args,reference,reference_text):
+    from math import gcd
+    import numpy as np
+    import soundfile as sf
+    from scipy.signal import resample_poly
+    from qwentts_cpp_cpu import QwenTTS
+
+    models=Path(args.native_gguf_dir)
+    files={
+        'qwen-talker-0.6b-base-Q8_0.gguf':'d54dbaf10591421fa764ed630d764efa717ae40cd959bd48c66d4eb1af226426',
+        'qwen-tokenizer-12hz-Q8_0.gguf':'1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94',
+    }
+    for name,expected in files.items():
+        digest=hashlib.sha256()
+        with (models/name).open('rb') as source:
+            for chunk in iter(lambda:source.read(8*1024*1024),b''):
+                digest.update(chunk)
+        if digest.hexdigest()!=expected:
+            raise SystemExit(f'Unexpected native model checksum: {name}')
+    talker,codec=(models/name for name in files)
+    model=QwenTTS(talker,codec,cpu_threads=args.threads)
+    model.set_log_callback(lambda _level,_message:None)
+    if model.supports_icl_prefix_cache:
+        model.set_icl_prefix_cache(1)
+    audio,rate=sf.read(reference,dtype='float32',always_2d=True)
+    audio=audio.mean(axis=1)
+    divisor=gcd(rate,24000)
+    if rate!=24000:
+        audio=resample_poly(audio,24000//divisor,rate//divisor)
+    ref=model.extract_voice_ref(audio)
+
+    def synthesize(text):
+        chunks=model.stream(
+            text=text,lang='chinese',ref_spk_emb=ref.ref_spk_emb,
+            ref_codes=ref.ref_codes,ref_text=reference_text,
+            seed=181807,max_new_tokens=2048,top_p=.85,temperature=.65,
+            subtalker_temperature=.65,
+        )
+        audio=[]
+        for samples,sample_rate in chunks:
+            if sample_rate!=24000:
+                raise ValueError('Unexpected native sample rate')
+            audio.append(samples)
+        return np.concatenate(audio),24000
+    return synthesize,'qwen3-tts-0b6-base','05-full-reference-native-q8'
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--model',required=True)
@@ -10,27 +78,22 @@ def main():
     p.add_argument('--host',default='127.0.0.1')
     p.add_argument('--expected-size',choices=('0b6','1b7'))
     p.add_argument('--threads',type=int,default=3)
+    p.add_argument('--native-gguf-dir')
     args=p.parse_args()
     token=os.environ.get('ADE_TTS_TOKEN','')
     if len(token)<24: raise SystemExit('Set ADE_TTS_TOKEN to a random secret of at least 24 characters.')
     os.environ['HF_HUB_OFFLINE']='1'
     os.environ['HF_HUB_DISABLE_TELEMETRY']='1'
-    import numpy as np, soundfile as sf, torch
-    from qwen_tts import Qwen3TTSModel
+    import numpy as np, soundfile as sf
     root=Path(__file__).resolve().parents[1]
     manifest=json.loads((root/'voices/selected.json').read_text(encoding='utf-8'))
     reference=root/manifest['reference']
     if hashlib.sha256(reference.read_bytes()).hexdigest()!=manifest['reference_sha256']:
         raise SystemExit('Reference hash mismatch')
-    torch.set_num_threads(args.threads)
-    torch.set_num_interop_threads(1)
-    model=Qwen3TTSModel.from_pretrained(args.model,device_map='cpu',dtype=torch.float32,attn_implementation='sdpa')
-    size=model.model.tts_model_size
-    if model.model.tts_model_type!='base' or (args.expected_size and size!=args.expected_size):
-        raise SystemExit('Unexpected Qwen3-TTS checkpoint type or size')
-    engine=f'qwen3-tts-{size}-base'
-    profile='05-full-reference'
-    prompt=model.create_voice_clone_prompt(ref_audio=str(reference),ref_text=manifest['reference_text'])
+    if args.native_gguf_dir and args.expected_size not in (None,'0b6'):
+        p.error('Native Q8 only supports the 0b6 model')
+    build=native_synth if args.native_gguf_dir else torch_synth
+    synthesize,engine,profile=build(args,reference,manifest['reference_text'])
     lock=threading.Lock()
     cache={}
     class Handler(BaseHTTPRequestHandler):
@@ -55,14 +118,8 @@ def main():
             if text.strip() in cache:self.respond(200,cache[text.strip()],'audio/wav');return
             if not lock.acquire(blocking=False):self.respond(429,b'{}');return
             try:
-                with torch.inference_mode():
-                    # Use the audition seed and limit sampling variation around the full reference.
-                    torch.manual_seed(181807)
-                    waves,rate=model.generate_voice_clone(
-                        text=text.strip(),language='Chinese',voice_clone_prompt=prompt,
-                        max_new_tokens=2048,top_p=.85,temperature=.65,subtalker_temperature=.65,
-                    )
-                audio=np.asarray(waves[0],dtype=np.float32).reshape(-1)
+                wave,rate=synthesize(text.strip())
+                audio=np.asarray(wave,dtype=np.float32).reshape(-1)
                 if not len(audio) or not np.isfinite(audio).all() or np.max(np.abs(audio))<.001:raise ValueError()
                 audio*=min(.1/max(float(np.sqrt(np.mean(audio*audio))),1e-6),.95/max(float(np.max(np.abs(audio))),1e-6))
                 out=io.BytesIO();sf.write(out,audio,rate,format='WAV',subtype='PCM_16')

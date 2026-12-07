@@ -18,7 +18,7 @@ export async function pullSynthesis(request,db,text) {
   if(!written.meta.changes)return json({detail:'阿德正在朗读其他回答，请稍后再试。'},429);
   try{
     while(Date.now()<deadline && !request.signal.aborted){
-      await delay(3500);
+      await delay(Date.now()-now<10000?750:2500);
       const result=await db.prepare("SELECT state,CASE WHEN state='done' THEN payload END AS payload,expires FROM ade_voice_job WHERE id=?").bind(id).first();
       if(!result||result.expires<=Date.now())return json({detail:'阿德的语音排队超时，请稍后再试。'},429);
       if(result.state==='waiting'||result.state==='working')continue;
