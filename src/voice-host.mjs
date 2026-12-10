@@ -1,4 +1,4 @@
-import {spawn} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -10,6 +10,8 @@ const [python,model,expectedSize='1b7',threads='6']=process.argv.slice(2);
 const nativeDir=process.env.ADE_TTS_NATIVE_GGUF_DIR;
 const engine=`qwen3-tts-${expectedSize}-base`;
 const token=process.env.ADE_VOICE_HOST_TOKEN;
+const powershell=process.env.ADE_VOICE_HTTP_POWERSHELL;
+const relayHelper=fileURLToPath(new URL('../tools/voice-host-http.ps1',import.meta.url));
 if(!python||!model||!token)throw Error('Missing voice host configuration');
 delete process.env.ADE_VOICE_HOST_TOKEN;
 const localToken=randomBytes(32).toString('hex');
@@ -24,8 +26,25 @@ const synthesizer=spawn(python,[
 synthesizer.on('error',()=>process.exit(1));
 synthesizer.on('exit',()=>process.exit(1));
 process.on('exit',()=>synthesizer.kill());
+function windowsRelay(body){
+  return new Promise((resolve,reject)=>{
+    const child=execFile(powershell,['-NoLogo','-NoProfile','-NonInteractive','-File',relayHelper],
+      {windowsHide:true,timeout:25000,maxBuffer:3*1024*1024},(error,stdout)=>{
+        if(error){reject(Error('Windows voice relay unavailable'));return;}
+        try{resolve(JSON.parse(stdout));}catch{reject(Error('Invalid Windows voice relay response'));}
+      });
+    child.stdin.on('error',()=>{});
+    child.stdin.end(JSON.stringify({token,body}));
+  });
+}
 async function report(op,data={}){
-  const response=await fetch(endpoint,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({op,peer:identity.publicKey,...data}),signal:AbortSignal.timeout(20000)});
+  const body=JSON.stringify({op,peer:identity.publicKey,...data});
+  if(powershell){
+    const response=await windowsRelay(body);
+    if(response.status!==200)throw Error('Site HTTP '+response.status);
+    return JSON.parse(response.body);
+  }
+  const response=await fetch(endpoint,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body,signal:AbortSignal.timeout(20000)});
   if(!response.ok)throw Error('Site HTTP '+response.status);
   return response.json();
 }

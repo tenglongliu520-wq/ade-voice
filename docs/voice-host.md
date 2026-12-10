@@ -27,3 +27,5 @@ Windows 常开主机可以用当前用户的登录计划任务启动已有脚本
 可选的原生 CPU 模式使用 `realtimetts-qwen-native-cpu==0.5.1` 和 Qwen3-TTS 0.6B Base Q8_0。模型转换发布版本为 `b7ee2e8c7459c3bea99da23e3d178125a7d1713c`。服务启动时校验 talker、tokenizer 以及 05 参考 WAV 的 SHA-256。原生模式预先提取完整 Y07 参考音的说话人特征和声学编码，沿用完整参考文本。 [模型来源](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/tree/b7ee2e8c7459c3bea99da23e3d178125a7d1713c)
 
 启动脚本的原生模式参数为 `-ExpectedSize 0b6 -NativeGgufDir <模型目录> -NativePythonPath <Python 包目录>`。可用 `-Threads 8` 从八线程开始实测。回退时使用原来的 PyTorch Base 模型路径和型号，并省略两个原生模式参数。语音服务保留 `05-Y07` 标识和 WAV 接口，健康接口用 `05-full-reference-native-q8` 区分运行方式。
+
+Windows 启动脚本使用 PowerShell 的系统 HTTP 客户端向站点轮询。站点认证和加密任务协议保持一致，访问令牌仅经子进程标准输入传递。模型回环请求继续由 Node 处理。

@@ -16,6 +16,9 @@ try {
 try {
   $secret=ConvertTo-SecureString (Get-Content -LiteralPath $CredentialFile -Raw).Trim()
   $env:ADE_VOICE_HOST_TOKEN=[Net.NetworkCredential]::new('', $secret).Password
+  if($IsWindows){
+    $env:ADE_VOICE_HTTP_POWERSHELL=(Get-Process -Id $PID).Path
+  }
   $origin=[uri]'https://limao-zhoudou-81.hybrid-klvvc-7155.chatgpt.site'
   $proxy=[Net.Http.HttpClient]::DefaultProxy.GetProxy($origin)
   if($proxy -and $proxy -ne $origin){
