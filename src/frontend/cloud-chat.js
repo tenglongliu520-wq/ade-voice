@@ -12,7 +12,7 @@
  // The same-origin 3D renderer samples this directly at display time.
  // Keep PCM inside the player. Return only normalized face controls.
  function speechReader(buffer,start){
-  let pcm;
+  let pcm,lastSpread=0,lastRound=0;
   const rate=buffer.sampleRate;
   const step=Math.round(rate*.005);
   return ()=>{
@@ -22,7 +22,7 @@
    const time=stamp?.performanceTime>0
     ?stamp.contextTime+(performance.now()-stamp.performanceTime)/1000
     :audioContext.currentTime-(audioContext.outputLatency||0);
-   const center=Math.round((time-start+.008)*rate);
+   const center=Math.round((time-start+.002)*rate);
    let open=0,spread=0;
    // 10 ms RMS, a short release and a small lookahead for the next paint.
    for(const [offset,weight] of [[-3,.35],[-1,.8],[1,1]]){
@@ -40,7 +40,35 @@
     open=Math.max(open,strength*(1-.65*brightness));
     spread=Math.max(spread,strength*brightness);
    }
-   return {open,spread};
+   // Estimate vowel colour from low, mid and high speech bands (24 ms).
+   // No transcript or network request is needed for timing.
+   const a=Math.max(0,center-3*step),b=Math.min(pcm.length,center+2*step);
+   function band(lo,hi){
+    let power=0;
+    for(let hz=lo;hz<=hi;hz+=80){
+     const coeff=2*Math.cos(2*Math.PI*hz/rate);
+     let x=0,y=0;
+     for(let i=a;i<b;i++){
+      const n=pcm[i]+coeff*x-y;
+      y=x;x=n;
+     }
+     power+=x*x+y*y-coeff*x*y;
+    }
+    return power;
+   }
+   let round=0;
+   if(open>.06){
+    const low=band(240,560),mid=band(640,1280),high=band(1760,3040);
+    const total=low+mid+high+1e-8;
+    const bright=Math.min(1,high/total*5);
+    round=Math.min(1,Math.max(0,(low/total-.47)*2))*(1-bright);
+    spread=Math.max(spread,bright*.82);
+   }
+   const mix=(v,w)=>v+(w-v)*.58;
+   lastRound=mix(lastRound,round);
+   lastSpread=mix(lastSpread,spread);
+   const pose=open<.025?'pressed':spread>.78&&open<.48?'teeth':null;
+   return {open:Math.min(1,open*1.35),spread:lastSpread,round:lastRound,pose,press:pose==='pressed'?.32:0};
   };
  }
  window.adeSpeechFrame=()=>player?.face?.()??{open:0,spread:0};
