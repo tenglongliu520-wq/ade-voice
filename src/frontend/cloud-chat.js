@@ -8,7 +8,45 @@
  let recordedPcm=[],recordedBytes=0,asrAbort=null;
  const batchAsr=()=>window.adeBatchAsr===true;
  const setStatus=text=>$('#status').textContent=text;
- function state(mode,text){avatar.setState(mode);$('#avatarCaption').textContent=text;$('#stateText').textContent=text;$('#stateDot').parentElement.classList.toggle('active',mode!=='idle');}
+
+ // The same-origin 3D renderer samples this directly at display time.
+ // Keep PCM inside the player. Return only normalized face controls.
+ function speechReader(buffer,start){
+  let pcm;
+  const rate=buffer.sampleRate;
+  const step=Math.round(rate*.005);
+  return ()=>{
+   if(audioContext.state!=='running')return {open:0,spread:0};
+   pcm??=buffer.getChannelData(0);
+   const stamp=audioContext.getOutputTimestamp?.();
+   const time=stamp?.performanceTime>0
+    ?stamp.contextTime+(performance.now()-stamp.performanceTime)/1000
+    :audioContext.currentTime-(audioContext.outputLatency||0);
+   const center=Math.round((time-start+.008)*rate);
+   let open=0,spread=0;
+   // 10 ms RMS, a short release and a small lookahead for the next paint.
+   for(const [offset,weight] of [[-3,.35],[-1,.8],[1,1]]){
+    const from=Math.max(0,center+offset*step),end=Math.min(pcm.length,center+(offset+2)*step);
+    let energy=0,delta=0;
+    for(let i=from;i<end;i++){
+     energy+=pcm[i]*pcm[i];
+     if(i>from)delta+=(pcm[i]-pcm[i-1])**2;
+    }
+    const rms=Math.sqrt(energy/(2*step));
+    if(rms<.005)continue;
+    // Spectral brightness approximates a narrower opening on sibilants.
+    const brightness=Math.min(1,Math.sqrt(delta/energy)*rate/16000);
+    const strength=weight*Math.min(1,Math.sqrt((rms-.005)*6));
+    open=Math.max(open,strength*(1-.65*brightness));
+    spread=Math.max(spread,strength*brightness);
+   }
+   return {open,spread};
+  };
+ }
+ window.adeSpeechFrame=()=>player?.face?.()??{open:0,spread:0};
+ function state(mode,text){avatar.setState(mode);
+  if(window.parent&&window.parent!==window)window.parent.postMessage({type:'ade-avatar-motion',mode,level:0},location.origin);
+  $('#avatarCaption').textContent=text;$('#stateText').textContent=text;$('#stateDot').parentElement.classList.toggle('active',mode!=='idle');}
  function controls(){ $('#send').disabled=!service.ready||busy||voiceMode||micStarting;$('#mic').disabled=keyboardInput?busy:!service.asr||!service.ready||busy||micStarting||recognitionFinishing;$('#clear').disabled=busy;$('#stop').disabled=!busy&&!speechRunning&&!speechTasks.length&&!voiceMode&&!micStarting;$('#mic').setAttribute('aria-pressed',String(voiceMode));$('#micLabel').textContent=keyboardInput?(voiceMode?'松开转文字':'按住说话'):micStarting?'正在打开麦克风…':recognitionFinishing?'正在识别…':voiceMode?'说完了，转文字':reviewPending?'继续录音补充':'语音输入';input.readOnly=voiceMode||micStarting;$('#voiceReview').hidden=!reviewPending;}
  function addMessage(role,text){const article=document.createElement('article');article.className='message '+role;const label=document.createElement('small');label.textContent=role==='user'?'你':'阿德';const body=document.createElement('p');body.textContent=text;article.append(label,body);log.append(article);log.scrollTop=log.scrollHeight;return {article,body};}
  function resetRecognizer(){if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({reset:true}));}
@@ -88,7 +126,7 @@
     const current={pause:()=>{try{source.stop();}catch{}}};player=current;
     const play=new Promise((resolve,reject)=>{
      source.onended=resolve;
-     try{source.start();state('talk','阿德正在回答…');noteSpeech(speechEntry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');}catch(error){reject(error);}
+     try{const start=audioContext.currentTime;current.face=speechReader(buffer,start);source.start(start);state('talk','阿德正在回答…');noteSpeech(speechEntry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');}catch(error){reject(error);}
     });
     try{await play;}finally{source.disconnect();analyser.disconnect();if(player===current)player=null;if(avatar.analyser===analyser)avatar.analyser=null;}
     if(sequence===speechSequence){prefetchSpeech();prefetchSpeech=null;}
