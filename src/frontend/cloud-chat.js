@@ -307,13 +307,32 @@
  $('#prompts').querySelectorAll('button').forEach(button=>button.onclick=()=>send(button.textContent));
  document.addEventListener('visibilitychange',()=>{if(document.hidden){holdVoice.cancel();if(voiceMode)reviewTranscript(partialText,'录音已暂停，草稿已保留；回来后请校对再发送。');else endVoice();stopSpeech();}});window.addEventListener('pagehide',()=>{holdVoice.cancel();endVoice();controller?.abort();stopSpeech();});
  async function checkVoice(){
+  // Chat and the 05 voice are served by independent hosts.
   try{
-   const response=await fetch('/api/ade/tts',{cache:'no-store'});
-   const ready=response.ok&&(await response.json()).ready;
-   document.getElementById('voiceHealth').textContent=ready?'':'（语音暂离线）';
-  }catch{ document.getElementById('voiceHealth').textContent='（语音连接待确认）'; }
+   const response=await fetch('/api/ade/tts',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+   service.tts=response.ok&&(await response.json()).ready===true;
+   $('#voiceHealth').textContent=service.tts?'':'（语音暂离线）';
+  }catch{service.tts=false;$('#voiceHealth').textContent='（语音连接待确认）';}
+  $('#autoSpeak').disabled=!service.tts;
+  setTimeout(checkVoice,service.tts?30000:10000);
  }
- async function check(){try{await window.adeReady;const response=await fetch('/api/ade/chat');service=await response.json();$('#connection').textContent=service.ready?'● 阿德已连接':'● 阿德正在上线…';$('#connection').classList.toggle('ready',service.ready);if(service.ready){state('idle','你好，我是阿德 ♡');setStatus('按住说话，松开转成草稿；也可以打字，校对后发送。');}else{setStatus('问答服务暂未就绪，请稍后重试。');setTimeout(check,4000);}$('#autoSpeak').disabled=!service.tts;controls();}catch(error){setStatus(error.message||'阿德主机暂时离线，请稍后刷新。');if(!/完整|邀请码/.test(error.message||''))setTimeout(check,6000);}}
+ async function check(){
+  await window.adeReady;
+  let ready=false;
+  try{const r=await fetch('/api/ade/chat',{cache:'no-store',signal:AbortSignal.timeout(6000)});const info=r.ok?await r.json():{};ready=info.ready===true;service.asr=info.asr===true;}catch{}
+  const changed=service.ready!==ready;
+  service.ready=ready;
+  $('#connection').textContent=ready?'● 阿德已连接':'阿德暂时离线';
+  $('#connection').classList.toggle('ready',ready);
+
+  if(!busy){
+   if(!ready)setStatus('阿德暂时离线，草稿会保留。你也可以先使用话术练习。');
+   else if(changed)setStatus('我在听。请隐去真实姓名、联系方式等个人信息。');
+   controls();
+  }
+  setTimeout(check,ready?30000:10000);
+ }
+ $('#autoSpeak').disabled=true;
  check();checkVoice();
- setInterval(()=>{if(!document.hidden)checkVoice();},60000);
+
 })();
