@@ -137,6 +137,7 @@ def main():
                             self.send_header('Content-Type','audio/L16; rate=24000; channels=1')
                             self.send_header('Cache-Control','no-store')
                             self.send_header('X-Ade-Voice','05-Y07')
+                            self.send_header('X-Ade-Engine',engine)
                             self.send_header('Connection','close')
                             self.end_headers()
                         self.wfile.write((np.clip(block,-1,1)*32767).astype('>i2').tobytes())

@@ -1,3 +1,4 @@
+import {splitVoice,joinWav} from './wav-parts.mjs';
 import {transport} from './relay-transport.mjs';
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
@@ -39,13 +40,60 @@ async function report(op,data={}){
   if(!response.ok)throw Error('Site HTTP '+response.status);
   return response.json();
 }
+const pcmCache=new Map();
+async function streamPcm(response,job,key){
+  const chunks=[];
+  let length=0,reported=0,pending=null,stopped=false;
+  for await(const chunk of response.body){
+    chunks.push(chunk);
+    length+=chunk.length;
+    if(length>1300000||stopped)throw Error('Voice stream cancelled');
+    if(!pending&&length-reported>=(reported>=122880?48000:30720)){
+      reported=length-length%2;
+      const snapshot=Buffer.concat(chunks).subarray(0,reported);
+      pending=seal(key,'part:'+job.id,snapshot)
+        .then(payload=>report('progress',{id:job.id,payload}))
+        .then(data=>{stopped=data.accepted===false;})
+        .catch(()=>{}).finally(()=>{pending=null;});
+    }
+  }
+  await pending;
+  if(stopped||!length||length%2)throw Error('Invalid stream');
+  return Buffer.concat(chunks);
+}
+async function generate(text,stream,job,key){
+  const response=await fetch(local+'/tts',{method:'POST',headers:{Accept:stream?'audio/L16':'audio/wav','Content-Type':'application/json','Authorization':'Bearer '+localToken},body:JSON.stringify({text,voice:'05',voice_id:'Y07'}),signal:AbortSignal.timeout(140000)});
+  if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||response.headers.get('X-Ade-Engine')!==engine||!response.headers.get('Content-Type')?.startsWith(stream?'audio/L16':'audio/wav'))throw Error('Synthesis failed');
+  return stream?await streamPcm(response,job,key):await response.arrayBuffer();
+}
 async function perform(job){
   const key=await sharedVoiceKey(identity.privateKey,job.peer);
   const text=new TextDecoder().decode(await unseal(key,job.id,job.payload));
   const start=performance.now();
-  const response=await fetch(local+'/tts',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+localToken},body:JSON.stringify({text,voice:'05',voice_id:'Y07'}),signal:AbortSignal.timeout(140000)});
-  if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||response.headers.get('X-Ade-Engine')!==engine||!response.headers.get('Content-Type')?.startsWith('audio/wav'))throw Error('Synthesis failed');
-  const bytes=await response.arrayBuffer();
+  const stream=nativeDir&&job.id.startsWith('pcm-');
+  let bytes=stream&&pcmCache.get(text);
+  if(!bytes){
+  const {parts}=splitVoice(text);
+  if(stream||!nativeDir||parts.length===1)bytes=await generate(text,stream,job,key);
+  else{
+    const wav=[];
+    for(const part of parts){
+      if(wav.length){
+        // At most one short turn at each pause, never preempt a short turn.
+        const urgent=await report('poll',{quick:true}).catch(()=>null);
+        if(urgent?.job){
+          try{await perform(urgent.job);}catch{await report('failed',{id:urgent.job.id});}
+        }
+      }
+      wav.push(Buffer.from(await generate(part,false,job,key)));
+    }
+    bytes=joinWav(wav);
+  }
+  if(stream){
+    if(pcmCache.size>=32)pcmCache.delete(pcmCache.keys().next().value);
+    pcmCache.set(text,bytes);
+  }
+  }
   if(bytes.byteLength<46||bytes.byteLength>1300000)throw Error('Invalid audio length');
   const generated=performance.now();
   const payload=await seal(key,job.id,bytes);
@@ -72,7 +120,7 @@ for(;;){
   try{
     const {job}=await report('poll',{wait:true});
     if(lastError){console.log('Voice host connected');lastError='';}
-    if(!job){await sleep(Date.now()<activeUntil?350:(nativeDir?2500:5000));continue;}
+    if(!job){await sleep(Date.now()<activeUntil?100:300);continue;}
     const heartbeat=setInterval(()=>report('heartbeat').catch(()=>{}),20000);
     try{await perform(job);}catch{await report('failed',{id:job.id});}finally{clearInterval(heartbeat);activeUntil=Date.now()+12000;}
   }catch(error){

@@ -1,3 +1,4 @@
+import {attachVoice} from '../src/server/chat-voice.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -34,5 +35,39 @@ test('production schema round trip, offline readiness, host auth and confidentia
   await host({op:'done',id:job.id,payload:await seal(key,job.id,new TextEncoder().encode('RIFF-test'))});
   const response=await output;assert.equal(response.status,200);assert.match(response.headers.get('Server-Timing'),/^voice;dur=\d+$/);assert.equal(response.headers.get('X-Ade-Voice'),'05-Y07');assert.equal(await response.text(),'RIFF-test');
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM ade_voice_job WHERE state='working'").get().n,0);
+  const pcmRequest=()=>handleTts(new Request(url,{method:'POST',headers:{Accept:'audio/L16'},body:JSON.stringify({text:answer})}),{db});
+  for(const cancel of [false,true]){
+   const pendingAudio=pcmRequest();
+   const item=(await(await host({op:'poll',wait:true,quick:true})).json()).job;
+   assert.match(item.id,/^pcm-/);
+   const pcmKey=await sharedVoiceKey(identity.privateKey,item.peer);
+   const part=Uint8Array.of(2,3,4,5);
+   const encrypted=await seal(pcmKey,'part:'+item.id,part);
+   await host({op:'progress',id:item.id,payload:encrypted});
+   const stream=await pendingAudio;
+   assert.match(stream.headers.get('Content-Type'),/^audio\/L16/);
+   const reader=stream.body.getReader();
+   assert.deepEqual((await reader.read()).value,part);
+   if(cancel){await reader.cancel();}
+   else{
+    const full=Uint8Array.of(...part,6,7,8,9);
+    await host({op:'done',id:item.id,payload:await seal(pcmKey,item.id,full)});
+    assert.deepEqual((await reader.read()).value,full.slice(part.length));
+    assert.ok((await reader.read()).done);
+   }
+   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM ade_voice_job WHERE id=?').get(item.id).n,0);
+  }
+  const reply=()=>new Response('data: '+JSON.stringify({delta:answer})+'\n\ndata: {"done":true}\n\n');
+  const old=reply();
+  assert.equal(await attachVoice(new Request(url),db,old),old);
+  const joined=await attachVoice(new Request(url,{method:'POST',headers:{Accept:'application/x-ade-voice'}}),db,reply());
+  const combined=joined.body.getReader();
+  assert.deepEqual(JSON.parse(new TextDecoder().decode((await combined.read()).value)),{delta:answer,head:answer});
+  const inlineJob=(await(await host({op:'poll',wait:true})).json()).job;
+  const inlineKey=await sharedVoiceKey(identity.privateKey,inlineJob.peer);
+  const data=Uint8Array.of(1,2,3,4);
+  await host({op:'done',id:inlineJob.id,payload:await seal(inlineKey,inlineJob.id,data)});
+  assert.deepEqual((await combined.read()).value,data);
+  assert.equal((await combined.read()).done,true);
   sqlite.close();
 });

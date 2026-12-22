@@ -13,6 +13,11 @@
       "text": "早呀，今天感觉怎么样？",
       "src": "/voice-05/morning-greeting.wav",
       "sha256": "b5d8f4f3899cde5bb1988c73560992d38517d3db6fcd0a05d051013518198e2a"
+    },
+    {
+      "text": "我是阿德，得体说的 AI 沟通伙伴。",
+      "src": "/voice-05/intro-05.wav",
+      "sha256": "77c001793e26b7336b2ed7814c80adb7f45ec8d72ebca63f4e73335f9c05100f"
     }
   ]
 }

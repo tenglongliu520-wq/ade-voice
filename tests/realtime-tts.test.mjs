@@ -41,7 +41,7 @@ test('player keeps prerecorded voice and synthesizes unseen AI text',async()=>{
 test('the complete original 05 line uses its recording before synthesis splits long text',async()=>{
  const p=player();
  p.sandbox.window.test.queueSpeech('“'+selectedLine+'”');await settle();
- assert.deepEqual(p.calls.map(c=>c.url),['/voice-05/manifest.json','/voice-05/reference.wav']);
+ assert.deepEqual(p.calls.map(c=>c.url),['/voice-05/manifest.json?v=05intro','/voice-05/reference.wav']);
  assert.equal(p.played,1);
 });
 test('player surfaces service errors and honors disabled auto speak',async()=>{
@@ -140,6 +140,47 @@ test('short opening clause only for first long reply',()=>{
  const split=player().sandbox.window.test.speechBoundary;
  const line='谢谢你想到我呀，我手上的工作还没完成，今天暂时帮不了你。';
  assert.equal(split(line,true,true),8);
- assert.equal(split(line,true,false),line.length);
+ assert.equal(split(line,true,false),8);
  assert.equal(split('好的，明天见。',true,true),7);
+});
+
+test('PCM starts before completion and handles odd packet boundaries and stop',async()=>{
+ for(const cancel of [false,true]){
+  const p=player(),ctx=p.sandbox.window.AudioContext.prototype;
+  ctx.currentTime=0;
+  ctx.createBuffer=(_,size,rate)=>({sampleRate:rate,duration:size/rate,getChannelData:()=>new Float32Array(size)});
+  const original=p.sandbox.fetch;
+  let control,aborted=false;
+  p.sandbox.fetch=(url,options)=>url!=='/api/ade/tts'?original(url,options):new Response(new ReadableStream({
+   start(c){control=c;},cancel(){aborted=true;}
+  }),{headers:{'Content-Type':'audio/L16; rate=24000; channels=1'}});
+  p.sandbox.window.test.queueSpeech('分段播放。');await settle();
+  control.enqueue(new Uint8Array(30719));await settle();
+  assert.equal(p.played,0);
+  control.enqueue(new Uint8Array(2));await settle();
+  assert.equal(p.played,1);
+  if(cancel){p.sandbox.window.test.stopSpeech();await settle();assert.ok(aborted);}
+  else{control.enqueue(new Uint8Array(3839));control.close();await settle();assert.equal(p.played,2);}
+ }
+});
+
+test('inline audio splits UTF8 safely without a second TTS request',async()=>{
+ const p=player();
+ const ctx=p.sandbox.window.AudioContext.prototype;
+ ctx.currentTime=0;
+ ctx.createBuffer=(_,size,rate)=>({sampleRate:rate,duration:size/rate,getChannelData:()=>new Float32Array(size)});
+ Object.assign(p.sandbox,{Response,Uint8Array});
+ const phrase='辛苦了。';
+ const msg=new TextEncoder().encode(JSON.stringify({delta:phrase,head:phrase})+'\n');
+ const original=p.sandbox.fetch;
+ let control;
+ p.sandbox.fetch=(url,options)=>url!=='/api/ade/chat'?original(url,options):new Response(new ReadableStream({
+  start(c){control=c;c.enqueue(msg.slice(0,12));c.enqueue(Uint8Array.of(...msg.slice(12),1,2));}
+ }),{headers:{'Content-Type':'application/x-ade-voice'}});
+ await p.sandbox.window.test.send('怎么感谢同事？');await settle();
+ assert.equal(p.played,0);
+ control.enqueue(new Uint8Array(30718));await settle();
+ assert.equal(p.played,1);
+ control.close();await settle();
+ assert.ok(!p.calls.some(x=>x.url==='/api/ade/tts'));
 });
