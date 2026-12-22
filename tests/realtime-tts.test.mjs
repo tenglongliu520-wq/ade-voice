@@ -28,8 +28,8 @@ function player(failure=false,chat=null,holdPlayback=false){
  const source=fs.readFileSync(new URL('../src/frontend/cloud-chat.js',import.meta.url),'utf8');
  new vm.Script(source); // The browser parses the entire chat script before starting playback.
  const prefix=source.slice(0,source.indexOf(' function combineDraft('));
- const sandbox={window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
- vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
+ const sandbox={performance,window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
+ vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
  return {sandbox,calls,nodes,endings,get played(){return played}};
 }
 const settle=()=>new Promise(r=>setTimeout(r,20));
@@ -73,6 +73,8 @@ test('first sentence is requested before text ends and second synthesis overlaps
  event({delta:'谢谢你想到我。'});await settle();
  const segments=()=>p.calls.filter(c=>c.url==='/api/ade/tts').map(c=>JSON.parse(c.options.body).text);
  assert.deepEqual(segments(),['谢谢你想到我。']);
+ const timing=p.sandbox.window.adeLastTiming;
+ assert.ok(timing.textMs<=timing.prepareMs&&timing.prepareMs<=timing.audioRequestMs&&timing.audioRequestMs<=timing.downloadMs&&timing.downloadMs<=timing.decodeMs&&timing.decodeMs<=timing.playMs);
  assert.equal(p.played,1);
  event({delta:answer.slice('谢谢你想到我。'.length)});event({done:true});response.close();
  await sent;await settle();
@@ -132,4 +134,12 @@ test('cancel synthesis before first audio and stop device speech',async()=>{
  api.addDeviceRead({article:{append:b=>start=b}},'设备朗读。');
  start.onclick();button.onclick();assert.equal(cancelled,1);
  assert.match(button.textContent,/重新朗读/);
+});
+
+test('short opening clause only for first long reply',()=>{
+ const split=player().sandbox.window.test.speechBoundary;
+ const line='谢谢你想到我呀，我手上的工作还没完成，今天暂时帮不了你。';
+ assert.equal(split(line,true,true),8);
+ assert.equal(split(line,true,false),line.length);
+ assert.equal(split('好的，明天见。',true,true),7);
 });

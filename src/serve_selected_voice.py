@@ -1,6 +1,6 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import argparse, hashlib, hmac, io, json, os, threading
+import argparse, hashlib, hmac, io, json, os, threading, time
 
 # Run using the existing Qwen3-TTS environment. No model or credentials in source.
 def torch_synth(args,reference,reference_text):
@@ -55,19 +55,22 @@ def native_synth(args,reference,reference_text):
         audio=resample_poly(audio,24000//divisor,rate//divisor)
     ref=model.extract_voice_ref(audio)
 
-    def synthesize(text):
+    def stream(text,limit=2048):
         chunks=model.stream(
             text=text,lang='chinese',ref_spk_emb=ref.ref_spk_emb,
             ref_codes=ref.ref_codes,ref_text=reference_text,
-            seed=181807,max_new_tokens=2048,top_p=.85,temperature=.65,
+            seed=181807,max_new_tokens=limit,top_p=.85,temperature=.65,
             subtalker_temperature=.65,
         )
-        audio=[]
         for samples,sample_rate in chunks:
             if sample_rate!=24000:
                 raise ValueError('Unexpected native sample rate')
-            audio.append(samples)
-        return np.concatenate(audio),24000
+            block=np.asarray(samples,dtype=np.float32).reshape(-1)
+            if not np.isfinite(block).all():raise ValueError()
+            if block.size:yield block
+    def synthesize(text):
+        return np.concatenate(list(stream(text))),24000
+    synthesize.stream=stream
     return synthesize,'qwen3-tts-0b6-base','05-full-reference-native-q8'
 
 
@@ -94,6 +97,11 @@ def main():
         p.error('Native Q8 only supports the 0b6 model')
     build=native_synth if args.native_gguf_dir else torch_synth
     synthesize,engine,profile=build(args,reference,manifest['reference_text'])
+    if args.native_gguf_dir:
+        started=time.monotonic()
+        wave=np.concatenate(list(synthesize.stream('谢谢你的邀请。',limit=32)))
+        if not wave.size or np.max(np.abs(wave))<.001:raise ValueError('Silent warmup')
+        print(f'Warmup ms={round((time.monotonic()-started)*1000)}',flush=True)
     lock=threading.Lock()
     cache={}
     class Handler(BaseHTTPRequestHandler):
@@ -115,9 +123,27 @@ def main():
                 payload=json.loads(self.rfile.read(size));text=payload['text']
                 if payload.get('voice')!='05' or payload.get('voice_id')!='Y07' or not isinstance(text,str) or not 0<len(text.strip())<=1600: raise ValueError()
             except (ValueError,KeyError,TypeError): self.respond(400,b'{}');return
-            if text.strip() in cache:self.respond(200,cache[text.strip()],'audio/wav');return
+            streaming=self.headers.get('Accept')=='audio/L16' and hasattr(synthesize,'stream')
+            if not streaming and text.strip() in cache:self.respond(200,cache[text.strip()],'audio/wav');return
             if not lock.acquire(blocking=False):self.respond(429,b'{}');return
             try:
+                started=time.monotonic()
+                if streaming:
+                    first=None
+                    for block in synthesize.stream(text.strip()):
+                        if first is None:
+                            first=time.monotonic()
+                            self.send_response(200)
+                            self.send_header('Content-Type','audio/L16; rate=24000; channels=1')
+                            self.send_header('Cache-Control','no-store')
+                            self.send_header('X-Ade-Voice','05-Y07')
+                            self.send_header('Connection','close')
+                            self.end_headers()
+                        self.wfile.write((np.clip(block,-1,1)*32767).astype('>i2').tobytes())
+                        self.wfile.flush()
+                    if first is None:raise ValueError()
+                    print(f'PCM first_ms={round((first-started)*1000)} total_ms={round((time.monotonic()-started)*1000)}',flush=True)
+                    return
                 wave,rate=synthesize(text.strip())
                 audio=np.asarray(wave,dtype=np.float32).reshape(-1)
                 if not len(audio) or not np.isfinite(audio).all() or np.max(np.abs(audio))<.001:raise ValueError()
@@ -126,11 +152,13 @@ def main():
                 data=out.getvalue()
                 if len(cache)>=64:cache.pop(next(iter(cache)))
                 cache[text.strip()]=data
+                print(f'WAV total_ms={round((time.monotonic()-started)*1000)}',flush=True)
                 self.respond(200,data,'audio/wav')
             except (BrokenPipeError,ConnectionResetError):pass
             except Exception as error:
                 print(f'{engine} synthesis failed: {type(error).__name__}',flush=True)
-                self.respond(503,b'{}')
+                if streaming and first is not None:self.close_connection=True
+                else:self.respond(503,b'{}')
             finally:lock.release()
     print(f'05/Y07 {engine} ({profile}) synthesis ready on {args.host}:{args.port}',flush=True)
     ThreadingHTTPServer((args.host,args.port),Handler).serve_forever()

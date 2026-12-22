@@ -1,4 +1,5 @@
-import {execFile,spawn} from 'node:child_process';
+import {transport} from './relay-transport.mjs';
+import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -26,21 +27,11 @@ const synthesizer=spawn(python,[
 synthesizer.on('error',()=>process.exit(1));
 synthesizer.on('exit',()=>process.exit(1));
 process.on('exit',()=>synthesizer.kill());
-function windowsRelay(body){
-  return new Promise((resolve,reject)=>{
-    const child=execFile(powershell,['-NoLogo','-NoProfile','-NonInteractive','-File',relayHelper],
-      {windowsHide:true,timeout:25000,maxBuffer:3*1024*1024},(error,stdout)=>{
-        if(error){reject(Error('Windows voice relay unavailable'));return;}
-        try{resolve(JSON.parse(stdout));}catch{reject(Error('Invalid Windows voice relay response'));}
-      });
-    child.stdin.on('error',()=>{});
-    child.stdin.end(JSON.stringify({token,body}));
-  });
-}
+const windowsRelay=transport(powershell,relayHelper);
 async function report(op,data={}){
   const body=JSON.stringify({op,peer:identity.publicKey,...data});
   if(powershell){
-    const response=await windowsRelay(body);
+    const response=await windowsRelay({token,body});
     if(response.status!==200)throw Error('Site HTTP '+response.status);
     return JSON.parse(response.body);
   }
@@ -51,12 +42,15 @@ async function report(op,data={}){
 async function perform(job){
   const key=await sharedVoiceKey(identity.privateKey,job.peer);
   const text=new TextDecoder().decode(await unseal(key,job.id,job.payload));
+  const start=performance.now();
   const response=await fetch(local+'/tts',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+localToken},body:JSON.stringify({text,voice:'05',voice_id:'Y07'}),signal:AbortSignal.timeout(140000)});
   if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||response.headers.get('X-Ade-Engine')!==engine||!response.headers.get('Content-Type')?.startsWith('audio/wav'))throw Error('Synthesis failed');
   const bytes=await response.arrayBuffer();
   if(bytes.byteLength<46||bytes.byteLength>1300000)throw Error('Invalid audio length');
+  const generated=performance.now();
   const payload=await seal(key,job.id,bytes);
-  for(let i=0;;i++){try{await report('done',{id:job.id,payload});return;}catch(e){if(i>=2)throw e;await sleep(1000);}}
+  for(let i=0;;i++){try{await report('done',{id:job.id,payload});break;}catch(e){if(i>=2)throw e;await sleep(1000);}}
+  console.log('Voice ms '+JSON.stringify({local:Math.round(generated-start),return:Math.round(performance.now()-generated)}));
 }
 const readyDeadline=Date.now()+180000;
 for(;;){
@@ -73,14 +67,14 @@ for(;;){
   }catch{}
   await sleep(1500);
 }
-let lastError='';
+let lastError='',activeUntil=0;
 for(;;){
   try{
-    const {job}=await report('poll');
+    const {job}=await report('poll',{wait:true});
     if(lastError){console.log('Voice host connected');lastError='';}
-    if(!job){await sleep(nativeDir?2500:5000);continue;}
+    if(!job){await sleep(Date.now()<activeUntil?350:(nativeDir?2500:5000));continue;}
     const heartbeat=setInterval(()=>report('heartbeat').catch(()=>{}),20000);
-    try{await perform(job);}catch{await report('failed',{id:job.id});}finally{clearInterval(heartbeat);}
+    try{await perform(job);}catch{await report('failed',{id:job.id});}finally{clearInterval(heartbeat);activeUntil=Date.now()+12000;}
   }catch(error){
     const reason=/^Site HTTP \d+$/.test(error.message)?error.message:'Connection unavailable';
     if(lastError!==reason){console.error(reason);lastError=reason;}

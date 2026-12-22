@@ -136,7 +136,16 @@
  }
 
  // Cut at natural breaks. Hold unfinished text until the next stream chunk.
- function speechBoundary(text,flush){
+ function markLatency(entry,name){
+  const timing=entry?.timing;
+  if(!timing||timing!==window.adeLastTiming||name in timing)return;
+  timing[name]=Math.round(performance.now()-timing.start);
+ }
+ function speechBoundary(text,flush,first=false){
+  if(first){
+   const clause=/^[^。！？!?；;，,、\n]{7,16}[，,、](?![0-9])/u.exec(text);
+   if(clause&&text.length>=20)return clause[0].length;
+  }
   const sentences=/[。！？!?；;\n]/u.exec(text);
   if(sentences&&sentences.index<42)return sentences.index+1;
   if(text.length<42)return flush?text.length:0;
@@ -145,7 +154,8 @@
   if(clause>=14)return clause+1;
   return /[\ud800-\udbff]$/.test(prefix)?41:42;
  }
- async function prepareSpeech(text,signal){
+ async function prepareSpeech(text,signal,entry=speechEntry){
+  markLatency(entry,"prepareMs");
   if(!voiceManifest){
    const response=await fetch('/voice-05/manifest.json',{signal});
    if(!response.ok)throw Error('阿德声线配置加载失败，请重试。');
@@ -155,12 +165,17 @@
   }
   const normalize=value=>value.replace(/\s+/g,'').replace(/[“”]/g,'"').replace(/^"(.+)"$/,'$1');
   const clip=voiceManifest.clips.find(item=>normalize(item.text)===normalize(text));
+  markLatency(entry,"audioRequestMs");
   const response=clip?await fetch(clip.src,{signal}):await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text}),signal});
   if(!response.ok){
    const error=await response.json().catch(()=>({}));
    throw Error(error.detail||'阿德的声音暂时无法播放，请稍后再试。');
   }
-  return audioContext.decodeAudioData(await response.arrayBuffer());
+  const bytes=await response.arrayBuffer();
+  markLatency(entry,"downloadMs");
+  const decoded=await audioContext.decodeAudioData(bytes);
+  markLatency(entry,"decodeMs");
+  return decoded;
  }
  async function consumeSpeech(){
   if(speechRunning||!speechTasks.length)return;
@@ -186,7 +201,7 @@
     const current={pause:()=>{try{source.stop();}catch{}}};player=current;
     const play=new Promise((resolve,reject)=>{
      source.onended=resolve;
-     try{const start=audioContext.currentTime;current.face=speechReader(buffer,start);source.start(start);renderReadControl();state('talk','阿德正在回答…');noteSpeech(speechEntry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');}catch(error){reject(error);}
+     try{const start=audioContext.currentTime;current.face=speechReader(buffer,start);source.start(start);markLatency(speechEntry,"playMs");renderReadControl();state('talk','阿德正在回答…');noteSpeech(speechEntry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');}catch(error){reject(error);}
     });
     try{await play;}finally{source.disconnect();analyser.disconnect();if(player===current){player=null;renderReadControl();}if(avatar.analyser===analyser)avatar.analyser=null;}
     if(sequence===speechSequence){prefetchSpeech();prefetchSpeech=null;}
@@ -237,6 +252,7 @@
   unlockAudio();listening=false;resetRecognizer();stopSpeech();busy=true;streamDone=false;const ticket=++turn;controls();$('#prompts').hidden=true;
   addMessage('user',text);input.value='';state('think','阿德正在想…');setStatus('阿德正在想你的问题…');const entry=addMessage('assistant','…');
   const requestHistory=[...history,{role:'user',content:text}].slice(-21);if(requestHistory[0]?.role==='assistant')requestHistory.shift();
+  entry.timing=window.adeLastTiming={start:performance.now()};
   let answer='';controller=new AbortController();let failed=false;
   try{
    const response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
@@ -244,12 +260,12 @@
    const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',spoken=0,completed=false,queued=false,prerecorded=false;
    function queueAvailable(flush){
     let cut;
-    while((cut=speechBoundary(answer.slice(spoken),flush))>0){
+    while((cut=speechBoundary(answer.slice(spoken),flush,spoken===0))>0){
      queued=queueSpeech(answer.slice(spoken,spoken+cut),entry)||queued;
      spoken+=cut;
     }
    }
-   while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.done)completed=true;if(packet.delta){answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;prerecorded||=packet.prerecorded===true;if(!prerecorded)queueAvailable(false);}}}
+   while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.done)completed=true;if(packet.delta){markLatency(entry,"textMs");answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;prerecorded||=packet.prerecorded===true;if(!prerecorded)queueAvailable(false);}}}
    if(!completed)throw Error('这次回答连接中断，请重试');
    if(!answer.trim())throw Error('这次没有生成回答，请重试');
    history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);

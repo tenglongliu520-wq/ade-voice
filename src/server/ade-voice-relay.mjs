@@ -18,13 +18,13 @@ export async function pullSynthesis(request,db,text) {
   if(!written.meta.changes)return json({detail:'阿德正在朗读其他回答，请稍后再试。'},429);
   try{
     while(Date.now()<deadline && !request.signal.aborted){
-      await delay(Date.now()-now<10000?750:2500);
+      await delay(Date.now()-now<8000?350:1000);
       const result=await db.prepare("SELECT state,CASE WHEN state='done' THEN payload END AS payload,expires FROM ade_voice_job WHERE id=?").bind(id).first();
       if(!result||result.expires<=Date.now())return json({detail:'阿德的语音排队超时，请稍后再试。'},429);
       if(result.state==='waiting'||result.state==='working')continue;
       if(result.state==='failed')return json({detail:'这段语音合成失败，请稍后再试。'},503);
       const audio=await unseal(key,id,result.payload);
-      return new Response(audio,{headers:{'Content-Type':'audio/wav','Cache-Control':'no-store','X-Ade-Voice':'05-Y07','X-Content-Type-Options':'nosniff'}});
+      return new Response(audio,{headers:{'Server-Timing':'voice;dur='+(Date.now()-now),'Content-Type':'audio/wav','Cache-Control':'no-store','X-Ade-Voice':'05-Y07','X-Content-Type-Options':'nosniff'}});
     }
     return json({detail:'本次语音等待超时，请稍后再试。'},504);
   }finally{await db.prepare('DELETE FROM ade_voice_job WHERE id=?').bind(id).run();}
@@ -45,10 +45,14 @@ export async function handleVoiceHost(request,db,token) {
     await db.batch([db.prepare('DELETE FROM ade_voice_job WHERE expires<=?').bind(now),
       db.prepare('INSERT INTO ade_voice_host(id,peer,seen) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET peer=excluded.peer,seen=excluded.seen').bind(peer,now)]);
     if(op==='heartbeat')return json({});
+    const until=Date.now()+(message.wait===true?8500:0);
+    for(;;){
     const job=await db.prepare(`UPDATE ade_voice_job SET state='working',expires=? WHERE id=(
       SELECT id FROM ade_voice_job WHERE state='waiting' AND host=? AND expires>? ORDER BY expires LIMIT 1)
       RETURNING id,peer,payload`).bind(now+140000,peer,now).first();
-    return json({job:job||null});
+    if(job||Date.now()>=until||request.signal.aborted)return json({job:job||null});
+    await delay(650);
+    }
   }
   if((op!=='done'&&op!=='failed')||typeof id!=='string'||id.length!==36)return json({},400);
   if(op==='done'&&(typeof payload!=='string'||payload.length>1800000))return json({},400);
