@@ -96,3 +96,40 @@ test('first sentence is requested before text ends and second synthesis overlaps
 test('Workers-compatible redirect mode never follows credentials to a new host',async()=>{
  let calls=0;const r=await handleTts(request('早呀，今天想聊点什么？'),config,async(url,options)=>{calls++;if(options.redirect==='error')throw new TypeError('Unsupported redirect mode: error');assert.equal(options.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://untrusted.test/'}});});assert.equal(calls,1);assert.equal(r.status,503);
 });
+
+test('stop reading cancels playback and prefetch, keeps streaming, allows full replay and next turn',async()=>{
+ let response;
+ const stream=new ReadableStream({start(controller){response=controller;}});
+ const event=packet=>response.enqueue(new TextEncoder().encode('data: '+JSON.stringify(packet)+'\n\n'));
+ const p=player(false,stream,true);
+ const sent=p.sandbox.window.test.send('测试');
+ event({delta:'第一句。第二句。'});await settle();
+ const button=p.nodes.get('#readControl');
+ assert.match(button.textContent,/停止朗读/);
+ button.onclick();
+ assert.equal(p.calls.find(c=>c.url==='/api/ade/chat').options.signal.aborted,false);
+ assert.ok(p.calls.filter(c=>c.url==='/api/ade/tts').every(c=>c.options.signal.aborted));
+ event({delta:'第三句。'});event({done:true});response.close();await sent;await settle();
+ assert.equal(p.played,1);
+ assert.match(button.textContent,/重新朗读/);
+ button.onclick();await settle();
+ assert.equal(JSON.parse(p.calls.at(-1).options.body).text,'第一句。第二句。第三句。');
+ assert.equal(p.played,2);
+ button.onclick();
+ assert.equal(p.nodes.get('#autoSpeak').checked,true);
+ assert.equal(p.sandbox.window.test.queueSpeech('下一轮。'),true);await settle();
+ assert.equal(p.played,3);
+});
+test('cancel synthesis before first audio and stop device speech',async()=>{
+ const p=player(),api=p.sandbox.window.test;
+ api.queueSpeech('取消合成。');
+ const button=p.nodes.get('#readControl');
+ assert.match(button.textContent,/取消朗读/);
+ button.onclick();await settle();assert.equal(p.played,0);
+ let start,cancelled=0;
+ p.sandbox.window.SpeechSynthesisUtterance=class{};
+ p.sandbox.window.speechSynthesis={getVoices:()=>[],speak:u=>u.onstart(),cancel:()=>cancelled++};
+ api.addDeviceRead({article:{append:b=>start=b}},'设备朗读。');
+ start.onclick();button.onclick();assert.equal(cancelled,1);
+ assert.match(button.textContent,/重新朗读/);
+});

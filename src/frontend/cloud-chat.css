@@ -6,3 +6,8 @@
 .hold-to-talk,#mic{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;min-height:52px;border-radius:18px;font-weight:600}.hold-to-talk{display:block;width:100%;margin:10px 0;padding:14px;border:1px solid #cadacb;background:#e8f0e6;color:#245841}.hold-to-talk svg{display:none}.recording{background:#d9ecdf!important}.voice-cancel{background:#f9dfdd!important;color:#982f34!important}
 
 .compose-bottom #mic{flex:1;justify-content:center;min-width:130px}.compose-bottom{gap:10px}#mic[disabled]{opacity:.55}
+#readControl{flex:none;min-height:44px;padding:0 14px;border:1px solid #efbcb5;border-radius:22px;background:#fff0ed;color:#982f29;font-size:14px;font-weight:600;cursor:pointer}
+#readControl:not([hidden])+div{display:none}
+#readControl:disabled{opacity:.75;cursor:default}
+#readControl.relisten{background:#edf6ef;color:#245841;border-color:#bddaca}
+#readControl:focus-visible{outline:3px solid #245841;outline-offset:2px}
