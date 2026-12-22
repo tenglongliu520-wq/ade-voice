@@ -78,8 +78,8 @@ async function perform(job){
   else{
     const wav=[];
     for(const part of parts){
-      if(wav.length){
-        // At most one short turn at each pause, never preempt a short turn.
+      if(wav.length===1){
+        // At most one short turn at the first pause, never preempt a short turn.
         const urgent=await report('poll',{quick:true}).catch(()=>null);
         if(urgent?.job){
           try{await perform(urgent.job);}catch{await report('failed',{id:urgent.job.id});}
@@ -88,6 +88,7 @@ async function perform(job){
       wav.push(Buffer.from(await generate(part,false,job,key)));
     }
     bytes=joinWav(wav);
+    if(bytes.length>1300000)bytes=await generate(text,false,job,key);
   }
   if(stream){
     if(pcmCache.size>=32)pcmCache.delete(pcmCache.keys().next().value);

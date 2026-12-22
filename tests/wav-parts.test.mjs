@@ -5,7 +5,7 @@ import {joinWav,splitVoice} from '../src/wav-parts.mjs';
 test('pauses preserve all words and joined PCM has one correct header',()=>{
  const text='这周我还有两份报告需要核对，等我安排好时间，明天下午给你一个确切的答复。';
  const {parts}=splitVoice(text);
- assert.equal(parts.length,2);
+ assert.equal(parts.length,3);
  assert.equal(parts.join(''),text);
  assert.deepEqual(splitVoice('谢谢。').parts,['谢谢。']);
  const a=readFileSync(new URL('../voices/05/intro-05.wav',import.meta.url));

@@ -7,7 +7,6 @@ export function splitVoice(text){
   if(i-start>=7&&/[，。！？；、]/u.test(text[i])){
    parts.push(text.slice(start,i+1));
    start=i+1;
-   break;
   }
  }
  parts.push(text.slice(start));
