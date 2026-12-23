@@ -1,7 +1,7 @@
 /* Direct browser microphone capture. No recording is stored by this page. */
 (() => {
  'use strict';
- function mount({button,input,label=button,status=()=>{},onActive=()=>{},onCommit=()=>{},isBusy=()=>false}){
+ function mount({button,input,label=button,status=()=>{},onActive=()=>{},onFinish=()=>{},onCommit=()=>{},isBusy=()=>false}){
   let epoch=0,active=false,held=false,cancelled=false,recognition=null,started=false,prefix='',text='',y=0,pointer=null,timer=null,finishTimer=null;
   const handlers=[];
   const listen=(target,name,fn)=>{target.addEventListener(name,fn);handlers.push(()=>target.removeEventListener(name,fn));};
@@ -33,7 +33,7 @@
   function finish(){
    if(!active)return;if(cancelled){cancel();return;}held=false;
    if(!recognition||!started){cancel('按住时间较短或权限尚未确认，请允许麦克风后重新按住说话。');return;}
-   clearTimeout(timer);paint('正在转文字…');status('正在整理语音文字…');
+   onFinish();clearTimeout(timer);paint('正在转文字…');status('正在整理语音文字…');
    // Timeout also aborts the recognizer, so it cannot keep the microphone open.
    finishTimer=setTimeout(()=>cancel('识别等待超时，原有文字已保留，请重试。'),10000);
    try{recognition.stop();}catch{cancel('录音已结束，请重新按住说话。');}

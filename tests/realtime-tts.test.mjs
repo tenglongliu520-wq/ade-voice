@@ -29,7 +29,7 @@ function player(failure=false,chat=null,holdPlayback=false){
  new vm.Script(source); // The browser parses the entire chat script before starting playback.
  const prefix=source.slice(0,source.indexOf(' function combineDraft('));
  const sandbox={AbortSignal,performance,window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
- vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
+ vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={warmOpenings,deviceClips,openingVersion,openingNames,speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
  return {sandbox,calls,nodes,endings,get played(){return played}};
 }
 const settle=()=>new Promise(r=>setTimeout(r,20));
@@ -227,4 +227,63 @@ test('empty inline audio retries once before playback',async()=>{
  await p.sandbox.window.test.send('怎么感谢同事？');await settle();
  assert.equal(retries,1);
  assert.equal(p.played,1);
+});
+
+
+test('verified local openings skip the relay only for exact opt-in matches',async()=>{
+ const {prepareOpening,attachVoice}=await import('../src/server/chat-voice.mjs');
+ const {openingVersion,openingNames}=player().sandbox.window.test;
+ const request=new Request('https://site.test/chat',{method:'POST',headers:{
+  Accept:'application/x-ade-voice','X-Ade-Openings':openingVersion}});
+ let queries=0;
+ const db={prepare(){queries++;throw Error('unexpected queue')}};
+ for(const head of openingNames){
+  const opening=prepareOpening(request,db);
+  opening.start(head);
+  const body='data: '+JSON.stringify({delta:head+'想跟你商量一下。'})+'\n\ndata: {"done":true}\n\n';
+  const result=await attachVoice(request,db,new Response(body),opening);
+  assert.equal(await result.text(),body);
+ }
+ assert.equal(queries,0);
+ for(const version of ['',openingVersion+'-other']){
+  const old=new Request('https://site.test/chat',{method:'POST',headers:{
+   Accept:'application/x-ade-voice','X-Ade-Openings':version}});
+  const opening=prepareOpening(old,db);
+  opening.start(openingNames[0]);
+  assert.ok(opening.take(openingNames[0]));
+ }
+});
+test('invalid pack does not advertise local playback',async()=>{
+ const p=player();
+ p.sandbox.window.crypto=globalThis.crypto;
+ p.sandbox.navigator={};
+ p.sandbox.fetch=async()=>new Response(new Uint8Array(606720));
+ await p.sandbox.window.test.warmOpenings();
+ assert.equal(p.sandbox.window.test.deviceClips.size,0);
+});
+test('real 05 pack plays after text without a voice job',{skip:!process.env.ADE_OPENINGS_DIR},async()=>{
+ const p=player(),api=p.sandbox.window.test;
+ const ctx=p.sandbox.window.AudioContext.prototype;
+ ctx.currentTime=0;
+ ctx.createBuffer=(_,size,rate)=>({sampleRate:rate,duration:size/rate,getChannelData:()=>new Float32Array(size)});
+ p.sandbox.window.crypto=globalThis.crypto;
+ Object.assign(p.sandbox,{navigator:{},Response,Uint8Array});
+ const orig=p.sandbox.fetch;
+ let version;
+ p.sandbox.fetch=(url,options)=>{
+  if(url.endsWith('.bin'))return new Response(fs.readFileSync(process.env.ADE_OPENINGS_DIR+url));
+  if(url==='/api/ade/chat'){
+   version=options.headers['X-Ade-Openings'];
+   return new Response('data: '+JSON.stringify({delta:api.openingNames[0]})+'\n\ndata: {"done":true}\n\n');
+  }
+  return orig(url,options);
+ };
+ await api.warmOpenings();
+ assert.equal(api.deviceClips.size,7);
+ await api.send('怎么调班？');await settle();
+ assert.equal(version,api.openingVersion);
+ assert.equal(p.played,1);
+ assert.ok(!p.calls.some(c=>c.url==='/api/ade/tts'));
+ const timing=p.sandbox.window.adeLastTiming;
+ assert.ok(timing.playMs>=timing.deviceClipMs&&timing.deviceClipMs>=timing.textMs);
 });

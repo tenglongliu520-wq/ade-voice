@@ -1,3 +1,8 @@
+const openingVersion='5c34a8c1df0c53358d0a12273e86d8cf6b8d75358c5ee966922bd4c9fac4d13a';
+const openingNames=['你方便跟我调班吗？','想跟你换个班，','您现在方便吗？','这段时间不好受吧？','想跟您商量一下，','谢谢你帮忙！','这次多亏你了，'];
+function onDevice(request,head){
+ return request.headers.get('X-Ade-Openings')===openingVersion&&openingNames.includes(head);
+}
 import {pullSynthesis} from './ade-voice-relay.mjs';
  function cleanSpeech(text){return text.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/[*#`]/g,'').trim();}
  function speechBoundary(text,flush,first=false){
@@ -31,7 +36,7 @@ export function prepareOpening(request,db){
  }
  return {
   start(head){
-   if(pending||!db||request.signal.aborted||request.headers.get('Accept')!=='application/x-ade-voice'||
+   if(onDevice(request,head)||pending||!db||request.signal.aborted||request.headers.get('Accept')!=='application/x-ade-voice'||
       !head||head.length>42||cleanSpeech(head)!==head)return;
    abort=new AbortController();
    request.signal.addEventListener('abort',()=>abort.abort(),{once:true});
@@ -56,7 +61,7 @@ export async function attachVoice(request,db,result,opening){
  try{delta=JSON.parse(original.split('\n')[0].slice(6)).delta;}catch{return fallback();}
  if(!delta||original.split('data: ').length!==3)return fallback();
  const head=cleanSpeech(delta.slice(0,speechBoundary(delta,true,true)));
- if(!head||!/[\p{L}\p{N}]/u.test(head)||head==='早呀，今天感觉怎么样？'||head==='我是阿德，得体说的 AI 沟通伙伴。')return fallback();
+ if(onDevice(request,head)||!head||!/[\p{L}\p{N}]/u.test(head)||head==='早呀，今天感觉怎么样？'||head==='我是阿德，得体说的 AI 沟通伙伴。')return fallback();
  const prepared=opening?.take(head);
  const abort=new AbortController();
  const stop=()=>abort.abort();

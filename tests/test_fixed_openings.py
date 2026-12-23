@@ -9,6 +9,13 @@ from fixed_openings import load_openings, PHRASES
 
 
 class FixedOpenings(unittest.TestCase):
+    def test_short_mandarin_limit(self):
+        from serve_selected_voice import short_stream_limit
+        self.assertEqual(short_stream_limit('在与朋友相处时，'), 72)
+        self.assertEqual(short_stream_limit('明天12:00开会。'), 2048)
+        self.assertEqual(short_stream_limit('请检查PDF文件。'), 2048)
+        self.assertEqual(short_stream_limit('这是一段比较长的完整回答，需要慢慢读完。'), 2048)
+
     def test_roundtrip_reference_and_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

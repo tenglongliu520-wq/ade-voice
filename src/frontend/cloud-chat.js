@@ -140,6 +140,7 @@
   const timing=entry?.timing;
   if(!timing||timing!==window.adeLastTiming||name in timing)return;
   timing[name]=Math.round(performance.now()-timing.start);
+  if(name==='playMs'&&timing.stopToSendMs!==undefined)timing.stopToPlayMs=timing.stopToSendMs+timing.playMs;
  }
  function speechBoundary(text,flush,first=false){
   const sentences=/[。！？!?；;\n]/u.exec(text);
@@ -183,6 +184,30 @@
   }
  }
  let pendingManifest=null,extraBuffer=0;
+const openingVersion='5c34a8c1df0c53358d0a12273e86d8cf6b8d75358c5ee966922bd4c9fac4d13a';
+const openingNames=['你方便跟我调班吗？','想跟你换个班，','您现在方便吗？','这段时间不好受吧？','想跟您商量一下，','谢谢你帮忙！','这次多亏你了，'];
+ const deviceClips=new Map();
+ let preload=null,voiceStop=null,draftReady=null;
+ async function warmOpenings(){
+  if(preload||deviceClips.size||document.hidden||!$('#autoSpeak').checked||
+     navigator.connection?.saveData||!window.crypto?.subtle)return;
+  preload=true;
+  try{
+   const response=await fetch('/voice-05/openings-'+openingVersion+'.bin',{
+    cache:'force-cache',priority:'low',signal:AbortSignal.timeout(12000)});
+   if(!response.ok)return;
+   const data=await response.arrayBuffer();
+   const lengths=[76800,88320,111360,88320,69120,80640,92160];
+   if(data.byteLength!==lengths.reduce((a,b)=>a+b,0))return;
+   const hash=new Uint8Array(await window.crypto.subtle.digest('SHA-256',data));
+   if(Array.from(hash,x=>x.toString(16).padStart(2,'0')).join('')!==openingVersion)return;
+   let offset=0;
+   openingNames.forEach((name,i)=>{
+    deviceClips.set(name,new Uint8Array(data,offset,lengths[i]));
+    offset+=lengths[i];
+   });
+  }catch{}finally{preload=null;}
+ }
  const fixedClips=new Map();
  function loadManifest(){
   if(voiceManifest)return Promise.resolve(voiceManifest);
@@ -225,6 +250,14 @@
    }
    pcm.cancel().catch(()=>{});
   }
+  if(deviceClips.has(text)&&audioContext?.createBuffer&&!signal.aborted){
+   let value=deviceClips.get(text);
+   markLatency(entry,'deviceClipMs');
+   return {entry,text,pcm:{
+    async read(){const block=value;value=null;return block?{value:block,done:false}:{done:true};},
+    async cancel(){value=null;}
+   }};
+  }
   await loadManifest();
   if(signal.aborted)throw signal.reason;
   const normalize=value=>value.replace(/\s+/g,'').replace(/[“”]/g,'"').replace(/^"(.+)"$/,'$1');
@@ -266,6 +299,7 @@
     const {value,done}=await pcm.read();
     if(stopped||sequence!==speechSequence)return;
     if(value){
+     if(value.length)markLatency(entry,'firstPcmMs');
      total+=value.length;
      if(total>1300000)throw Error('音频过长');
      const merged=new Uint8Array(saved.length+value.length);
@@ -381,6 +415,10 @@
  async function send(text){
   text=text.trim();if(!text||busy||!service.ready||voiceMode||micStarting)return;
   if(input.maxLength>0&&text.length>input.maxLength){setStatus('文字超过'+input.maxLength+'字，草稿已完整保留，请精简后再发送。');return;}
+  const sentAt=performance.now(),fromVoice=reviewPending&&draftReady!==null;
+  const inputTiming=fromVoice?{reviewMs:Math.round(sentAt-draftReady),
+   ...(voiceStop===null?{}:{recognitionMs:Math.round(draftReady-voiceStop),stopToSendMs:Math.round(sentAt-voiceStop)})}:{};
+  voiceStop=draftReady=null;
   reviewPending=false;
   unlockAudio();listening=false;resetRecognizer();stopSpeech();busy=true;streamDone=false;const ticket=++turn;controls();$('#prompts').hidden=true;
   addMessage('user',text);input.value='';state('think','阿德正在想…');setStatus('阿德正在想你的问题…');const entry=addMessage('assistant','…');
@@ -391,11 +429,12 @@
     loadFixed('/voice-05/intro-05.wav').catch(()=>{});
    if(/^早上好[呀啊早]?[！!。]*$/u.test(text))loadFixed('/voice-05/morning-greeting.wav').catch(()=>{});
   }
-  entry.timing=window.adeLastTiming={start:performance.now()};
+  entry.timing=window.adeLastTiming={start:sentAt,...inputTiming};
   let answer='';controller=new AbortController();let failed=false;
   try{
    const inline=service.tts&&$('#autoSpeak').checked&&!document.hidden&&audioContext?.createBuffer;
-   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
+   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline&&deviceClips.size===openingNames.length?{'X-Ade-Openings':openingVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
+   markLatency(entry,'headersMs');
    if(!response.ok){const result=await response.json().catch(()=>({}));throw Error(result.detail||'阿德暂时没能连接，请稍后重试');}
    if(response.headers?.get('Content-Type')==='application/x-ade-voice')response=await openReply(response,entry);
    const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',spoken=0,completed=false,queued=false,prerecorded=false;
@@ -425,7 +464,7 @@
  }
  function combineDraft(text){return [draftPrefix.trimEnd(),String(text||'').trim()].filter(Boolean).join('\n');}
  function reviewTranscript(text,notice){
-  input.value=combineDraft(text);reviewPending=!!String(text||'').trim();endVoice();
+  draftReady=performance.now();input.value=combineDraft(text);reviewPending=!!String(text||'').trim();endVoice();
   state('idle',reviewPending?'先看看文字，改好再发送':'我在这里，慢慢来');
   setStatus(notice||(reviewPending?'语音已转成草稿，请校对或修改，点击发送后阿德才会回答。':'没有识别到清楚的内容，原有文字已保留，可以重新录音。'));
   input.focus();input.setSelectionRange(input.value.length,input.value.length);controls();
@@ -447,7 +486,7 @@
  }
  function finishVoiceInput(){
   if(!voiceMode||recognitionFinishing)return;
-  recognitionFinishing=true;listening=false;clearTimeout(captureTimer);controls();setStatus('正在识别最后几个字，请稍等；完成后先校对文字。');
+  voiceStop=performance.now();recognitionFinishing=true;listening=false;clearTimeout(captureTimer);controls();setStatus('正在识别最后几个字，请稍等；完成后先校对文字。');
   // Flush the final incomplete audio packet before asking the recognizer to finish.
   microphone?.worklet.port.postMessage({flush:true});
   finishTimer=setTimeout(()=>{if(voiceMode)reviewTranscript(partialText,'识别等待超时，已保留草稿；请校对后发送，或重新录音。');},batchAsr()?45000:15000);
@@ -473,7 +512,7 @@
   unlockAudio();
   if(busy||micStarting)return;
   if(!navigator.mediaDevices?.getUserMedia){setStatus('当前浏览器未开放麦克风，请用系统浏览器打开此 HTTPS 页面。');return;}
-  const epoch=++captureEpoch;micStarting=true;listening=false;draftPrefix=input.value;partialText='';recordedPcm=[];recordedBytes=0;stopSpeech();controls();
+  const epoch=++captureEpoch;micStarting=true;voiceStop=draftReady=null;listening=false;draftPrefix=input.value;partialText='';recordedPcm=[];recordedBytes=0;stopSpeech();controls();
   try{
    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
    if(epoch!==captureEpoch){stream.getTracks().forEach(track=>track.stop());return;}
@@ -496,9 +535,9 @@
  function endVoice(){captureEpoch++;clearTimeout(finishTimer);clearTimeout(captureTimer);asrAbort?.abort();asrAbort=null;recordedPcm=[];recordedBytes=0;voiceMode=false;micStarting=false;recognitionFinishing=false;listening=false;const currentSocket=socket;socket=null;currentSocket?.close();if(microphone){microphone.source?.disconnect();microphone.worklet?.disconnect();microphone.stream.getTracks().forEach(t=>t.stop());microphone.context?.close();microphone=null;}controls();if(!busy&&!speechRunning)state('idle','我在这里，慢慢来');}
  $('#form').onsubmit=event=>{event.preventDefault();send(input.value);};input.onkeydown=event=>{if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();send(input.value);}};
  input.oninput=()=>{if(!input.value.trim())reviewPending=false;controls();};
- const holdVoice=window.AdeHoldToTalk.mount({button:$('#mic'),input,label:$('#micLabel'),status:setStatus,isBusy:()=>busy,onActive:active=>{voiceMode=active;if(active){stopSpeech();state('listen','嗯，我在认真听');}else state('idle','我在这里，慢慢来');controls();},onCommit:()=>{reviewPending=true;controls();}});
+ const holdVoice=window.AdeHoldToTalk.mount({button:$('#mic'),input,label:$('#micLabel'),status:setStatus,isBusy:()=>busy,onActive:active=>{voiceMode=active;if(active){voiceStop=draftReady=null;stopSpeech();state('listen','嗯，我在认真听');}else state('idle','我在这里，慢慢来');controls();},onFinish:()=>{voiceStop=performance.now();},onCommit:()=>{draftReady=performance.now();reviewPending=true;controls();}});
  $('#stop').onclick=()=>{holdVoice.cancel();if(voiceMode)reviewTranscript(partialText,'已停止录音，草稿已保留，请校对后点击发送。');else endVoice();controller?.abort();stopSpeech();setStatus('已停止；输入框中的文字可修改后手动发送。');};
- $('#autoSpeak').onchange=()=>{if($('#autoSpeak').checked)unlockAudio();if(!$('#autoSpeak').checked){stopSpeech();resumeListening();}};
+ $('#autoSpeak').onchange=()=>{if($('#autoSpeak').checked){unlockAudio();void warmOpenings();}if(!$('#autoSpeak').checked){stopSpeech();resumeListening();}};
  $('#clear').onclick=()=>{if(busy)return;holdVoice.cancel();endVoice();stopSpeech();history=[];log.replaceChildren();addMessage('assistant','重新开始啦。今天有什么想和我聊的吗？');$('#prompts').hidden=false;input.value='';reviewPending=false;controls();setStatus('当前对话已清空。');};
  $('#motion').onclick=event=>{const paused=event.currentTarget.getAttribute('aria-pressed')!=='true';avatar.setPaused(paused);event.currentTarget.setAttribute('aria-pressed',String(paused));event.currentTarget.textContent=paused?'开启动作':'暂停人物动作';};
  $('#prompts').querySelectorAll('button').forEach(button=>button.onclick=()=>send(button.textContent));
@@ -506,17 +545,18 @@
  async function checkVoice(){
   // Chat and the 05 voice are served by independent hosts.
   try{
-   const response=await fetch('/api/ade/tts',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+   const response=await window.adeTakeProbe?.('/api/ade/tts')??await fetch('/api/ade/tts',{cache:'no-store',signal:AbortSignal.timeout(6000)});
    service.tts=response.ok&&(await response.json()).ready===true;
    $('#voiceHealth').textContent=service.tts?'':'（语音暂离线）';
   }catch{service.tts=false;$('#voiceHealth').textContent='（语音连接待确认）';}
+  if(service.tts)void warmOpenings();
   $('#autoSpeak').disabled=!service.tts;
   setTimeout(checkVoice,service.tts?30000:10000);
  }
  async function check(){
   await window.adeReady;
   let ready=false;
-  try{const r=await fetch('/api/ade/chat',{cache:'no-store',signal:AbortSignal.timeout(6000)});const info=r.ok?await r.json():{};ready=info.ready===true;service.asr=info.asr===true;}catch{}
+  try{const r=await window.adeTakeProbe?.('/api/ade/chat')??await fetch('/api/ade/chat',{cache:'no-store',signal:AbortSignal.timeout(6000)});const info=r.ok?await r.json():{};ready=info.ready===true;service.asr=info.asr===true;}catch{}
   const changed=service.ready!==ready;
   service.ready=ready;
   $('#connection').textContent=ready?'● 阿德已连接':'阿德暂时离线';

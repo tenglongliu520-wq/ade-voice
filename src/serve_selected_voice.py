@@ -24,6 +24,14 @@ def torch_synth(args,reference,reference_text):
     return synthesize,f'qwen3-tts-{size}-base','05-full-reference'
 
 
+def short_stream_limit(text):
+    # 12 Hz codec. Bound runaway streaming only for short Mandarin phrases.
+    import re
+    if len(text)<=16 and re.fullmatch(r'[一-鿿，。！？、；：]+', text):
+        return max(72, 24+6*len(text))
+    return 2048
+
+
 def native_synth(args,reference,reference_text):
     from math import gcd
     import numpy as np
@@ -144,7 +152,7 @@ def main():
                 started=time.monotonic()
                 if streaming:
                     first=None
-                    for block in synthesize.stream(text.strip()):
+                    for block in synthesize.stream(text.strip(),limit=short_stream_limit(text.strip())):
                         if first is None:
                             first=time.monotonic()
                             self.send_response(200)
