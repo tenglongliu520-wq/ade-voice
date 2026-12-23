@@ -118,6 +118,7 @@ def main():
         from fixed_openings import load_openings
         render=lambda text:synthesize.stream(text,limit=96)
         openings=load_openings(root,manifest,render if args.prepare_openings else None)
+        openings.update(load_openings(root,manifest,render if args.prepare_openings else None,host_only=True))
         print(f'Fixed openings ready: {len(openings)}',flush=True)
         if args.prepare_openings:return
     lock=threading.Lock()

@@ -9,6 +9,19 @@ from fixed_openings import load_openings, PHRASES
 
 
 class FixedOpenings(unittest.TestCase):
+    def test_host_additions_are_separate_from_browser_assets(self):
+        from fixed_openings import HOST_ONLY
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            render = lambda _: [np.full(12000, .25)]
+            browser = load_openings(root, {}, render)
+            host = load_openings(root, {}, render, host_only=True)
+            self.assertEqual(len(browser), 7)
+            self.assertEqual(set(host), set(HOST_ONLY))
+            self.assertTrue(set(host).isdisjoint(browser))
+            self.assertEqual(load_openings(root, {}), browser)
+            self.assertEqual(load_openings(root, {}, host_only=True), host)
+
     def test_short_mandarin_limit(self):
         from serve_selected_voice import short_stream_limit
         self.assertEqual(short_stream_limit('在与朋友相处时，'), 72)

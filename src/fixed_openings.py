@@ -8,7 +8,11 @@ PHRASES = (
 )
 
 
-def load_openings(root, manifest, render=None):
+# Keep the existing seven-clip browser bundle stable.
+HOST_ONLY = ('实在不好意思，', '我想跟你说声抱歉。', '想跟你商量一下，')
+
+
+def load_openings(root, manifest, render=None, *, host_only=False):
     import numpy as np
     # Change the namespace when the engine, sample format or reference changes.
     version = json.dumps(['native-q8-l16-24k-v1', manifest], sort_keys=True)
@@ -16,7 +20,7 @@ def load_openings(root, manifest, render=None):
     if render:
         folder.mkdir(parents=True, exist_ok=True)
     clips = {}
-    for phrase in PHRASES:
+    for phrase in (HOST_ONLY if host_only else PHRASES):
         path = folder/(hashlib.sha256((version+phrase).encode()).hexdigest()+'.pcm')
         if render:
             wave = np.concatenate(list(render(phrase)))
