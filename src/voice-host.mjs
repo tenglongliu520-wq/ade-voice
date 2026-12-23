@@ -64,6 +64,13 @@ async function streamPcm(response,job,key){
 async function generate(text,stream,job,key){
   const response=await fetch(local+'/tts',{method:'POST',headers:{Accept:stream?'audio/L16':'audio/wav','Content-Type':'application/json','Authorization':'Bearer '+localToken},body:JSON.stringify({text,voice:'05',voice_id:'Y07'}),signal:AbortSignal.timeout(140000)});
   if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||response.headers.get('X-Ade-Engine')!==engine||!response.headers.get('Content-Type')?.startsWith(stream?'audio/L16':'audio/wav'))throw Error('Synthesis failed');
+  // Fixed clips already have a complete body. Avoid sending a progress copy.
+  const size=Number(response.headers.get('Content-Length'));
+  if(stream&&size>=12000&&size<=384000&&size%2===0){
+    const clip=Buffer.from(await response.arrayBuffer());
+    if(clip.length!==size)throw Error('Incomplete fixed clip');
+    return clip;
+  }
   return stream?await streamPcm(response,job,key):await response.arrayBuffer();
 }
 async function perform(job){

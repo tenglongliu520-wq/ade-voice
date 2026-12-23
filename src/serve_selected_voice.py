@@ -82,9 +82,10 @@ def main():
     p.add_argument('--expected-size',choices=('0b6','1b7'))
     p.add_argument('--threads',type=int,default=3)
     p.add_argument('--native-gguf-dir')
+    p.add_argument('--prepare-openings',action='store_true',help='Render built-in native PCM clips locally and exit')
     args=p.parse_args()
     token=os.environ.get('ADE_TTS_TOKEN','')
-    if len(token)<24: raise SystemExit('Set ADE_TTS_TOKEN to a random secret of at least 24 characters.')
+    if not args.prepare_openings and len(token)<24: raise SystemExit('Set ADE_TTS_TOKEN to a random secret of at least 24 characters.')
     os.environ['HF_HUB_OFFLINE']='1'
     os.environ['HF_HUB_DISABLE_TELEMETRY']='1'
     import numpy as np, soundfile as sf
@@ -102,6 +103,15 @@ def main():
         wave=np.concatenate(list(synthesize.stream('谢谢你的邀请。',limit=32)))
         if not wave.size or np.max(np.abs(wave))<.001:raise ValueError('Silent warmup')
         print(f'Warmup ms={round((time.monotonic()-started)*1000)}',flush=True)
+    openings={}
+    if args.prepare_openings and not args.native_gguf_dir:
+        p.error('Opening clips require the native engine')
+    if args.native_gguf_dir:
+        from fixed_openings import load_openings
+        render=lambda text:synthesize.stream(text,limit=96)
+        openings=load_openings(root,manifest,render if args.prepare_openings else None)
+        print(f'Fixed openings ready: {len(openings)}',flush=True)
+        if args.prepare_openings:return
     lock=threading.Lock()
     cache={}
     class Handler(BaseHTTPRequestHandler):
@@ -124,6 +134,9 @@ def main():
                 if payload.get('voice')!='05' or payload.get('voice_id')!='Y07' or not isinstance(text,str) or not 0<len(text.strip())<=1600: raise ValueError()
             except (ValueError,KeyError,TypeError): self.respond(400,b'{}');return
             streaming=self.headers.get('Accept')=='audio/L16' and hasattr(synthesize,'stream')
+            if streaming and text.strip() in openings:
+                self.respond(200,openings[text.strip()],'audio/L16; rate=24000; channels=1')
+                return
             if not streaming and text.strip() in cache:self.respond(200,cache[text.strip()],'audio/wav');return
             # A cancelled stream may still be finishing its current block.
             if not lock.acquire(timeout=0.8):self.respond(429,b'{}');return
