@@ -28,7 +28,7 @@ function player(failure=false,chat=null,holdPlayback=false){
  const source=fs.readFileSync(new URL('../src/frontend/cloud-chat.js',import.meta.url),'utf8');
  new vm.Script(source); // The browser parses the entire chat script before starting playback.
  const prefix=source.slice(0,source.indexOf(' function combineDraft('));
- const sandbox={performance,window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
+ const sandbox={AbortSignal,performance,window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
  vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
  return {sandbox,calls,nodes,endings,get played(){return played}};
 }
@@ -183,4 +183,12 @@ test('inline audio splits UTF8 safely without a second TTS request',async()=>{
  assert.equal(p.played,1);
  control.close();await settle();
  assert.ok(!p.calls.some(x=>x.url==='/api/ade/tts'));
+});
+
+test('a fixed clip is downloaded once on replay',async()=>{
+ const p=player();
+ p.sandbox.window.test.queueSpeech('预录回答');await settle();
+ p.sandbox.window.test.queueSpeech('预录回答');await settle();
+ assert.equal(p.calls.filter(c=>c.url==='/voice-05/clip.wav').length,1);
+ assert.equal(p.played,2);
 });

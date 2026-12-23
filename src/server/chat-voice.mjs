@@ -20,7 +20,34 @@ import {pullSynthesis} from './ade-voice-relay.mjs';
 
 // First line is the already reviewed chat reply. The remaining bytes are mono
 // L16. Browsers that don't opt in still receive the original event stream.
-export async function attachVoice(request,db,result){
+export function prepareOpening(request,db){
+ let pending=null,expected='',abort=null;
+ function discard(){
+  if(!pending)return;
+  abort?.abort();
+  pending?.then(r=>r?.body?.cancel()).catch(()=>{});
+  pending=null;
+ }
+ return {
+  start(head){
+   if(pending||!db||request.signal.aborted||request.headers.get('Accept')!=='application/x-ade-voice'||
+      !head||head.length>42||cleanSpeech(head)!==head)return;
+   abort=new AbortController();
+   request.signal.addEventListener('abort',()=>abort.abort(),{once:true});
+   expected=head;
+   const probe=new Request(request.url,{headers:{Accept:'audio/L16'},signal:abort.signal});
+   pending=pullSynthesis(probe,db,head).catch(()=>null);
+  },
+  take(head){
+   if(expected!==head){discard();return null;}
+   const result=pending;
+   pending=null;
+   return result;
+  },
+  discard
+ };
+}
+export async function attachVoice(request,db,result,opening){
  if(request.method!=='POST'||request.headers.get('Accept')!=='application/x-ade-voice'||!result.ok||!db)return result;
  const original=await result.text();
  const fallback=()=>new Response(original,{headers:result.headers});
@@ -29,11 +56,13 @@ export async function attachVoice(request,db,result){
  if(!delta||original.split('data: ').length!==3)return fallback();
  const head=cleanSpeech(delta.slice(0,speechBoundary(delta,true,true)));
  if(!head||!/[\p{L}\p{N}]/u.test(head)||head==='早呀，今天感觉怎么样？'||head==='我是阿德，得体说的 AI 沟通伙伴。')return fallback();
+ const prepared=opening?.take(head);
  const abort=new AbortController();
  const stop=()=>abort.abort();
  request.signal.addEventListener('abort',stop,{once:true});
  const headers=new Headers(result.headers);
  headers.delete('Content-Length');
+ if(prepared)headers.set('X-Ade-Overlap','1');
  headers.set('Content-Type','application/x-ade-voice');
  headers.set('Cache-Control','no-store, no-transform');
  const first=new TextEncoder().encode(JSON.stringify({delta,head})+'\n');
@@ -44,7 +73,9 @@ export async function attachVoice(request,db,result){
   async pull(c){
    try{
     if(!reader){
-     const audio=await pullSynthesis(local,db,head);
+     let audio=await prepared;
+     if(!audio?.ok&&!abort.signal.aborted)audio=await pullSynthesis(local,db,head);
+     if(abort.signal.aborted){await audio?.body?.cancel();return;}
      if(!audio.ok||!audio.headers.get('Content-Type')?.startsWith('audio/L16')){
       await audio.body?.cancel();c.close();return;
      }
@@ -55,7 +86,7 @@ export async function attachVoice(request,db,result){
     if(done)c.close();else c.enqueue(value);
    }catch(e){if(!abort.signal.aborted)c.error(e);}
   },
-  cancel(){stop();return reader?.cancel();}
+  cancel(){stop();return reader?.cancel()??prepared?.then(r=>r?.body?.cancel()).catch(()=>{});}
  });
  return new Response(body,{headers});
 }

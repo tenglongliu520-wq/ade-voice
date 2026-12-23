@@ -181,6 +181,27 @@
    return new Response('data: '+JSON.stringify({delta})+'\n\ndata: {"done":true}\n\n');
   }
  }
+ let pendingManifest=null,extraBuffer=0;
+ const fixedClips=new Map();
+ function loadManifest(){
+  if(voiceManifest)return Promise.resolve(voiceManifest);
+  if(!pendingManifest)pendingManifest=fetch('/voice-05/manifest.json?v=05intro',{signal:AbortSignal.timeout(6000)})
+   .then(r=>r.ok?r.json():null).then(m=>{
+    if(m?.voice!=='05'||m.voice_id!=='Y07'||!Array.isArray(m.clips))throw Error('阿德声线配置加载失败，请重试。');
+    return voiceManifest=m;
+   }).finally(()=>{pendingManifest=null;});
+  return pendingManifest;
+ }
+ function loadFixed(src){
+  if(!fixedClips.has(src)){
+   const request=fetch(src,{signal:AbortSignal.timeout(10000)}).then(async r=>{
+    if(!r.ok)throw Error('阿德的声音暂时无法播放，请稍后再试。');
+    return audioContext.decodeAudioData(await r.arrayBuffer());
+   }).catch(e=>{fixedClips.delete(src);throw e;});
+   fixedClips.set(src,request);
+  }
+  return fixedClips.get(src);
+ }
  async function prepareSpeech(text,signal,entry=speechEntry){
   markLatency(entry,"prepareMs");
   if(entry?.inline){
@@ -193,17 +214,17 @@
    }
    pcm.cancel().catch(()=>{});
   }
-  if(!voiceManifest){
-   const response=await fetch('/voice-05/manifest.json?v=05intro',{signal});
-   if(!response.ok)throw Error('阿德声线配置加载失败，请重试。');
-   const manifest=await response.json();
-   if(manifest.voice!=='05'||manifest.voice_id!=='Y07')throw Error('阿德声线配置不正确。');
-   voiceManifest=manifest;
-  }
+  await loadManifest();
+  if(signal.aborted)throw signal.reason;
   const normalize=value=>value.replace(/\s+/g,'').replace(/[“”]/g,'"').replace(/^"(.+)"$/,'$1');
   const clip=voiceManifest.clips.find(item=>normalize(item.text)===normalize(text));
   markLatency(entry,"audioRequestMs");
-  const response=clip?await fetch(clip.src,{signal}):await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json',Accept:audioContext?.createBuffer?'audio/L16':'audio/wav'},body:JSON.stringify({text}),signal});
+  if(clip){
+   const decoded=await loadFixed(clip.src);
+   markLatency(entry,'fixedReadyMs');
+   return decoded;
+  }
+  const response=await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json',Accept:audioContext?.createBuffer?'audio/L16':'audio/wav'},body:JSON.stringify({text}),signal});
   if(!response.ok){
    const error=await response.json().catch(()=>({}));
    throw Error(error.detail||'阿德的声音暂时无法播放，请稍后再试。');
@@ -243,7 +264,7 @@
      markLatency(entry,'downloadMs');
      if(!total||saved.length%2)throw Error('音频不完整');
      if(!saved.length)break;
-    }else if(saved.length<(tail?7680:(text.length>18?116160:text.length>6?61440:30720)))continue;
+    }else if(saved.length<(tail?7680:(text.length>18?116160:text.length>6?61440:30720)+extraBuffer))continue;
     const count=Math.floor(saved.length/2),view=new DataView(saved.buffer,saved.byteOffset);
     const block=audioContext.createBuffer(1,count,24000),samples=block.getChannelData(0);
     for(let i=0;i<count;i++)samples[i]=view.getInt16(i*2,false)/32768;
@@ -253,6 +274,7 @@
     last=new Promise(resolve=>{source.onended=()=>{sources.delete(source);source.disconnect();resolve();};});
     if(tail&&audioContext.currentTime>tail&&entry?.timing){
      const gap=Math.round((audioContext.currentTime-tail)*1000);
+     if(gap>80)extraBuffer=Math.min(30720,Math.max(extraBuffer,Math.ceil(gap*48)));
      entry.timing.underrunMs=(entry.timing.underrunMs||0)+gap;
     }
     const start=Math.max(audioContext.currentTime+.015,tail);
@@ -352,10 +374,11 @@
   unlockAudio();listening=false;resetRecognizer();stopSpeech();busy=true;streamDone=false;const ticket=++turn;controls();$('#prompts').hidden=true;
   addMessage('user',text);input.value='';state('think','阿德正在想…');setStatus('阿德正在想你的问题…');const entry=addMessage('assistant','…');
   const requestHistory=[...history,{role:'user',content:text}].slice(-21);if(requestHistory[0]?.role==='assistant')requestHistory.shift();
-  if(!voiceManifest&&service.tts&&$('#autoSpeak').checked){
-   fetch('/voice-05/manifest.json?v=05intro').then(r=>r.ok?r.json():null).then(m=>{
-    if(m?.voice==='05'&&m.voice_id==='Y07'&&Array.isArray(m.clips))voiceManifest=m;
-   }).catch(()=>{});
+  if(service.tts&&$('#autoSpeak').checked&&!document.hidden){
+   loadManifest().catch(()=>{});
+   if(/^(你叫什么名字|你是谁|介绍一下自己|介绍自己|你叫什么|你能做什么|你会什么)[？?。！!]*$/u.test(text))
+    loadFixed('/voice-05/intro-05.wav').catch(()=>{});
+   if(/^早上好[呀啊早]?[！!。]*$/u.test(text))loadFixed('/voice-05/morning-greeting.wav').catch(()=>{});
   }
   entry.timing=window.adeLastTiming={start:performance.now()};
   let answer='';controller=new AbortController();let failed=false;

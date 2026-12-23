@@ -1,4 +1,4 @@
-import {attachVoice} from '../src/server/chat-voice.mjs';
+import {attachVoice,prepareOpening} from '../src/server/chat-voice.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -69,5 +69,34 @@ test('production schema round trip, offline readiness, host auth and confidentia
   await host({op:'done',id:inlineJob.id,payload:await seal(inlineKey,inlineJob.id,data)});
   assert.deepEqual((await combined.read()).value,data);
   assert.equal((await combined.read()).done,true);
+  for(const match of [true,false]){
+   const req=new Request(url,{method:'POST',headers:{Accept:'application/x-ade-voice'}});
+   const opening=prepareOpening(req,db);
+   opening.start(match?answer:'另一条已审核的句子。');
+   const early=(await(await host({op:'poll',wait:true})).json()).job;
+   const earlyKey=await sharedVoiceKey(identity.privateKey,early.peer);
+   await host({op:'done',id:early.id,payload:await seal(earlyKey,early.id,Uint8Array.of(7,8))});
+   const response=await attachVoice(req,db,reply(),opening);
+   opening.discard();
+   assert.equal(response.headers.get('X-Ade-Overlap'),match?'1':null);
+   const rd=response.body.getReader();
+   await rd.read();
+   if(!match){
+    const fresh=(await(await host({op:'poll',wait:true})).json()).job;
+    const freshKey=await sharedVoiceKey(identity.privateKey,fresh.peer);
+    await host({op:'done',id:fresh.id,payload:await seal(freshKey,fresh.id,data)});
+   }
+   assert.deepEqual((await rd.read()).value,match?Uint8Array.of(7,8):data);
+   assert.ok((await rd.read()).done);
+  }
   sqlite.close();
+});
+
+import {fixedReply} from '../src/server/chat-queue.mjs';
+test('fixed answers are scoped to a single exact greeting',()=>{
+ const ask=content=>({role:'user',content});
+ assert.equal(fixedReply([ask('早上好！')]),'早呀，今天感觉怎么样？');
+ assert.match(fixedReply([ask('你是谁？')]),/^我是阿德/);
+ assert.equal(fixedReply([ask('你是谁？我想求助。')]),null);
+ assert.equal(fixedReply([ask('聊聊'),{role:'assistant',content:'好'},ask('你是谁？')]),null);
 });
