@@ -142,14 +142,15 @@
   timing[name]=Math.round(performance.now()-timing.start);
  }
  function speechBoundary(text,flush,first=false){
-  if(first){
-   const clause=/^[^。！？!?；;，,、\n]{7,16}[，,、](?![0-9])/u.exec(text);
-   if(clause&&text.length>=20)return clause[0].length;
-  }
   const sentences=/[。！？!?；;\n]/u.exec(text);
-  if(text.length>=23){
-   const pause=text.slice(0,22).search(/[，、,：:]/u);
-   if(pause>=7&&(!sentences||pause<sentences.index))return pause+1;
+  // Ignore punctuation inside a number or time. A very short salutation
+  // can be joined to the next clause without swallowing the entire sentence.
+  const limit=Math.min(first?18:22,sentences?.index??text.length);
+  for(let i=first?5:7;i<limit;i++){
+   if(!/[，、,：:]/u.test(text[i]))continue;
+   if(/\d/u.test(text[i-1])&&/\d/u.test(text[i+1]||''))continue;
+   const remaining=text.length-i-1;
+   if(remaining>=(first?5:7)&&text.length>=(first?13:21))return i+1;
   }
   if(sentences&&sentences.index<42)return sentences.index+1;
   if(text.length<42)return flush?text.length:0;
@@ -210,7 +211,17 @@
    if(head===text){
     signal.addEventListener('abort',()=>pcm.cancel().catch(()=>{}),{once:true});
     markLatency(entry,'inlineMs');
-    return {pcm,entry,text};
+    // Check the first block before queuing the next sentence.
+    let first;
+    try{first=await pcm.read();}catch(error){if(signal.aborted)throw error;}
+    if(signal.aborted)throw signal.reason;
+    if(first&&!first.done){
+     return {entry,text,pcm:{
+      read(){if(!first)return pcm.read();const block=first;first=null;return Promise.resolve(block);},
+      cancel:()=>pcm.cancel()
+     }};
+    }
+    markLatency(entry,'inlineRetryMs');
    }
    pcm.cancel().catch(()=>{});
   }
@@ -264,7 +275,7 @@
      markLatency(entry,'downloadMs');
      if(!total||saved.length%2)throw Error('音频不完整');
      if(!saved.length)break;
-    }else if(saved.length<(tail?7680:(text.length>18?116160:text.length>6?61440:30720)+extraBuffer))continue;
+    }else if(saved.length<(tail?7680:(text.length>18?116160:text.length>5?61440:30720)+extraBuffer))continue;
     const count=Math.floor(saved.length/2),view=new DataView(saved.buffer,saved.byteOffset);
     const block=audioContext.createBuffer(1,count,24000),samples=block.getChannelData(0);
     for(let i=0;i<count;i++)samples[i]=view.getInt16(i*2,false)/32768;

@@ -125,7 +125,8 @@ def main():
             except (ValueError,KeyError,TypeError): self.respond(400,b'{}');return
             streaming=self.headers.get('Accept')=='audio/L16' and hasattr(synthesize,'stream')
             if not streaming and text.strip() in cache:self.respond(200,cache[text.strip()],'audio/wav');return
-            if not lock.acquire(blocking=False):self.respond(429,b'{}');return
+            # A cancelled stream may still be finishing its current block.
+            if not lock.acquire(timeout=0.8):self.respond(429,b'{}');return
             try:
                 started=time.monotonic()
                 if streaming:

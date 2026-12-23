@@ -1,13 +1,14 @@
  function cleanSpeech(text){return text.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/[*#`]/g,'').trim();}
  function speechBoundary(text,flush,first=false){
-  if(first){
-   const clause=/^[^。！？!?；;，,、\n]{7,16}[，,、](?![0-9])/u.exec(text);
-   if(clause&&text.length>=20)return clause[0].length;
-  }
   const sentences=/[。！？!?；;\n]/u.exec(text);
-  if(text.length>=23){
-   const pause=text.slice(0,22).search(/[，、,：:]/u);
-   if(pause>=7&&(!sentences||pause<sentences.index))return pause+1;
+  // Ignore punctuation inside a number or time. A very short salutation
+  // can be joined to the next clause without swallowing the entire sentence.
+  const limit=Math.min(first?18:22,sentences?.index??text.length);
+  for(let i=first?5:7;i<limit;i++){
+   if(!/[，、,：:]/u.test(text[i]))continue;
+   if(/\d/u.test(text[i-1])&&/\d/u.test(text[i+1]||''))continue;
+   const remaining=text.length-i-1;
+   if(remaining>=(first?5:7)&&text.length>=(first?13:21))return i+1;
   }
   if(sentences&&sentences.index<42)return sentences.index+1;
   if(text.length<42)return flush?text.length:0;
@@ -37,7 +38,7 @@ export async function collectReply(body,review,onHead){
    if(sent||!onHead)continue;
    const prefix=text.trimStart();
    const end=speechBoundary(prefix,false,true);
-   if(!end||end>42||!/[。！？!?；;，,、\n]$/u.test(prefix.slice(0,end)))continue;
+   if(!end||end>42||!prefix.slice(end).trim()||!/[。！？!?；;，,、\n]$/u.test(prefix.slice(0,end)))continue;
    const head=prefix.slice(0,end).trim();
    if(head.length<5||/[<>@0-9]/u.test(head)||review(head)!==head||cleanSpeech(head)!==head)continue;
    sent=true;

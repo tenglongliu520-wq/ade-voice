@@ -192,3 +192,39 @@ test('a fixed clip is downloaded once on replay',async()=>{
  assert.equal(p.calls.filter(c=>c.url==='/voice-05/clip.wav').length,1);
  assert.equal(p.played,2);
 });
+
+test('opening keeps a greeting with the next clause and respects numeric separators',()=>{
+ const cut=player().sandbox.window.test.speechBoundary;
+ for(const [line,part] of [
+  ['您好，麻烦您看看，这份文件有哪些地方需要再改一下。','您好，麻烦您看看，'],
+  ['朋友失业了，作为朋友你可以先听听他的感受。','朋友失业了，'],
+  ['请您明天10:30到场，先到前台签到。','请您明天10:30到场，'],
+  ['总金额为12,000元，请确认一下明细。','总金额为12,000元，'],
+  ['早呀，今天感觉怎么样？','早呀，今天感觉怎么样？'],
+  ['我是阿德，得体说的 AI 沟通伙伴。','我是阿德，得体说的 AI 沟通伙伴。']
+ ])assert.equal(line.slice(0,cut(line,true,true)),part);
+});
+
+test('empty inline audio retries once before playback',async()=>{
+ const p=player();
+ const ctx=p.sandbox.window.AudioContext.prototype;
+ ctx.currentTime=0;
+ ctx.createBuffer=(_,size,rate)=>({sampleRate:rate,duration:size/rate,getChannelData:()=>new Float32Array(size)});
+ Object.assign(p.sandbox,{Response,Uint8Array});
+ const phrase='辛苦了。';
+ const msg=new TextEncoder().encode(JSON.stringify({delta:phrase,head:phrase})+'\n');
+ const original=p.sandbox.fetch;
+ let retries=0;
+ p.sandbox.fetch=(url,options)=>{
+  if(url==='/api/ade/chat')return new Response(msg,{headers:{'Content-Type':'application/x-ade-voice'}});
+  if(url==='/api/ade/tts'){
+   retries++;
+   assert.equal(JSON.parse(options.body).text,phrase);
+   return new Response(new Uint8Array(30720),{headers:{'Content-Type':'audio/L16'}});
+  }
+  return original(url,options);
+ };
+ await p.sandbox.window.test.send('怎么感谢同事？');await settle();
+ assert.equal(retries,1);
+ assert.equal(p.played,1);
+});

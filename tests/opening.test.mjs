@@ -19,3 +19,25 @@ test('reject interrupted generation and withhold unapproved openings',async()=>{
  await collectReply(stream(['不应当直接发送。']),()=>'',head);
  await assert.rejects(collectReply(stream(['没有写完'],false),x=>x,head),/Incomplete/);
 });
+
+test('one sentence does not need a preview post before the final post',async()=>{
+ const full='谢谢你今天的帮助。';
+ const result=await collectReply(stream([full]),x=>x,()=>assert.fail('redundant preview'));
+ assert.equal(result,full);
+});
+test('a later comma can end the first clause after a short greeting',async()=>{
+ const heads=[];
+ await collectReply(stream(['您好，感谢您的帮助，','这次真是太麻烦您了。']),x=>x,x=>heads.push(x));
+ assert.deepEqual(heads,['您好，感谢您的帮助，']);
+});
+
+test('a repeated user prefix does not reserve the voice engine before final review',async()=>{
+ const {replyWithOpening}=await import('../src/local-ai/opening-server.mjs');
+ let output='';
+ const res={writeHead(){this.headersSent=true;},write(s){output+=s;},end(s){output+=s;}};
+ await replyWithOpening({body:'{"early":true}',res,abort:new AbortController(),
+  messages:[{role:'user',content:'我想和同事商量调班，怎么说好呢？'}],
+  answer:async(_,signal,preview)=>{preview('我想和同事商量调班。');return '我想确认一下。';}});
+ assert.ok(!output.includes('"head"'));
+ assert.ok(output.includes('我想确认一下。'));
+});
