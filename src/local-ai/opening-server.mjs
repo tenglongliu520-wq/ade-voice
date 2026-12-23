@@ -1,10 +1,10 @@
 // The local chat service validates history and applies its existing final review
 // inside answer(). Only enable the opening event for opted-in relay requests.
 export async function replyWithOpening({body,res,answer,messages,abort}){
-  const onHead=JSON.parse(body).early===true?(head)=>{
+  const onHead=JSON.parse(body).early===true?(head,draft=head)=>{
    const normalize=text=>text.replace(/[\p{P}\s]/gu,'');
-   const prefix=normalize(head);
-   if(messages.some(m=>m.role==='user'&&normalize(m.content).startsWith(prefix)))return;
+   const prefix=normalize(draft);
+   if(messages.some(m=>m.role==='user'&&normalize(m.content).startsWith(prefix)))return false;
    res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store'});
    res.write('data: '+JSON.stringify({head})+'\n\n');
   }:null;

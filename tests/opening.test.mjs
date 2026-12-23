@@ -41,3 +41,13 @@ test('a repeated user prefix does not reserve the voice engine before final revi
  assert.ok(!output.includes('"head"'));
  assert.ok(output.includes('我想确认一下。'));
 });
+
+test('a shared first clause can start once the draft differs from the question',async()=>{
+ const {replyWithOpening}=await import('../src/local-ai/opening-server.mjs');
+ let output='';
+ const res={writeHead(){this.headersSent=true;},write(s){output+=s;},end(s){output+=s;}};
+ await replyWithOpening({body:'{"early":true}',res,abort:new AbortController(),
+  messages:[{role:'user',content:'朋友失业了，我该怎么安慰他？'}],
+  answer:async(_,signal,preview)=>collectReply(stream(['朋友失业了，我该怎么安慰他','？可以先听他说。']),x=>x,preview)});
+ assert.equal(output.split('\n')[0],'data: {"head":"朋友失业了，"}');
+});

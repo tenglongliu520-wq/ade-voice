@@ -41,8 +41,8 @@ export async function collectReply(body,review,onHead){
    if(!end||end>42||!prefix.slice(end).trim()||!/[。！？!?；;，,、\n]$/u.test(prefix.slice(0,end)))continue;
    const head=prefix.slice(0,end).trim();
    if(head.length<5||/[<>@0-9]/u.test(head)||review(head)!==head||cleanSpeech(head)!==head)continue;
-   sent=true;
-   onHead(head);
+   // Recheck a possible echo as more words arrive. Only head is sent.
+   sent=onHead(head,prefix)!==false;
   }
  }
  if(!complete)throw Error('Incomplete model response');
