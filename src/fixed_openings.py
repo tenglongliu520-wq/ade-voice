@@ -12,6 +12,20 @@ PHRASES = (
 HOST_ONLY = ('实在不好意思，', '我想跟你说声抱歉。', '想跟你商量一下，')
 
 
+# Only generic, authored fragments. Never derive the list from user logs.
+ADVICE = (
+    '你可以先与同事沟通，',
+    '你可以先给自己一些时间，',
+    '你可以先冷静下来，',
+    '你可以先与朋友沟通，',
+    '你可以先与父母保持良好的沟通，',
+    '你可以先和家人保持良好的沟通习惯，',
+    '你可以先回顾一下今天的工作，',
+    '你可以先通过日常交流和合作建立信任，',
+)
+HOST_ONLY += ADVICE
+
+
 def load_openings(root, manifest, render=None, *, host_only=False):
     import numpy as np
     # Change the namespace when the engine, sample format or reference changes.
@@ -24,6 +38,13 @@ def load_openings(root, manifest, render=None, *, host_only=False):
         path = folder/(hashlib.sha256((version+phrase).encode()).hexdigest()+'.pcm')
         if render:
             wave = np.concatenate(list(render(phrase)))
+            if phrase in ADVICE:
+                # Some trailing commas produce non-terminating codec output.
+                ceiling = 24000 * min(5, len(phrase) * .42)
+                if wave.size > ceiling:
+                    wave = np.concatenate(list(render(phrase[:-1]+'。')))
+                if not 12000 <= wave.size <= ceiling:
+                    continue
             if not np.isfinite(wave).all() or np.max(np.abs(wave)) < .001:
                 raise ValueError('Invalid fixed clip')
             data = (np.clip(wave,-1,1)*32767).astype('>i2').tobytes()

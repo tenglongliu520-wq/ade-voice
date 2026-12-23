@@ -1,3 +1,4 @@
+import {completeAdvice} from './brief-advice.mjs';
  function cleanSpeech(text){return text.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/[*#`]/g,'').trim();}
  function speechBoundary(text,flush,first=false){
   const sentences=/[。！？!?；;\n]/u.exec(text);
@@ -21,9 +22,9 @@
 
 // Accept only a stable, independently reviewed natural opening. Never send
 // incomplete tokens or private reasoning to the voice queue.
-export async function collectReply(body,review,onHead){
+export async function collectReply(body,review,onHead,brief=null){
  const decoder=new TextDecoder();
- let pending='',text='',sent=false,complete=false;
+ let pending='',text=brief?.prefix||'',sent=false,complete=false;
  for await(const bytes of body){
   pending+=decoder.decode(bytes,{stream:true});
   const lines=pending.split('\n');
@@ -35,6 +36,10 @@ export async function collectReply(body,review,onHead){
    const data=JSON.parse(raw);
    if(data.error)throw Error('Model unavailable');
    text+=data.choices?.[0]?.delta?.content||'';
+   if(brief){
+    const sentence=completeAdvice(text,review);
+    if(sentence)return sentence;
+   }
    if(sent||!onHead)continue;
    const prefix=text.trimStart();
    const end=speechBoundary(prefix,false,true);
@@ -46,5 +51,5 @@ export async function collectReply(body,review,onHead){
   }
  }
  if(!complete)throw Error('Incomplete model response');
- return text;
+ return brief&&text===brief.prefix?'':text;
 }

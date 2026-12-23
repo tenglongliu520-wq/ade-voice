@@ -22,6 +22,21 @@ class FixedOpenings(unittest.TestCase):
             self.assertEqual(load_openings(root, {}), browser)
             self.assertEqual(load_openings(root, {}, host_only=True), host)
 
+    def test_runaway_advice_retries_once_and_never_caches_bad_clip(self):
+        from fixed_openings import ADVICE
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = []
+            def render(text):
+                seen.append(text)
+                if text in ADVICE or text == ADVICE[0][:-1]+'。':
+                    return [np.full(184320, .1)]
+                return [np.full(48000, .1)]
+            clips = load_openings(Path(tmp), {}, render, host_only=True)
+            self.assertNotIn(ADVICE[0], clips)
+            self.assertIn(ADVICE[1], clips)
+            self.assertEqual(seen.count(ADVICE[0][:-1]+'。'), 1)
+            self.assertEqual(load_openings(Path(tmp), {}, host_only=True), clips)
+
     def test_short_mandarin_limit(self):
         from serve_selected_voice import short_stream_limit
         self.assertEqual(short_stream_limit('在与朋友相处时，'), 72)
