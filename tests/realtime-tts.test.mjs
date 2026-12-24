@@ -335,3 +335,22 @@ for(const action of ['ready','cancel','offline','disable']){
   assert.equal(p.played,action==='ready'?1:0);
  });
 }
+
+test('approved audio starts before EOF and each new sentence plays exactly once',async()=>{
+ let response;
+ const stream=new ReadableStream({start(c){response=c}});
+ const p=player(false,stream);
+ const send=packet=>response.enqueue(new TextEncoder().encode('data: '+JSON.stringify(packet)+'\n\n: padding\n\n'));
+ const pending=p.sandbox.window.test.send('请问怎么沟通？');
+ send({delta:'先了解真实需求。',approved:true,approvedMs:10});
+ await settle();
+ assert.equal(p.played,1);
+ assert.equal(p.sandbox.window.adeLastTiming.completeMs,undefined);
+ send({delta:'再商量下一步。',approved:true,approvedMs:20});
+ send({done:true,timing:{polls:4}});
+ response.close();
+ await pending;await settle();
+ assert.equal(p.played,2);
+ assert.equal(p.sandbox.window.adeLastTiming.approvedMs,10);
+ assert.deepEqual(p.calls.filter(c=>c.url==='/api/ade/tts').map(c=>JSON.parse(c.options.body).text),['先了解真实需求。','再商量下一步。']);
+});

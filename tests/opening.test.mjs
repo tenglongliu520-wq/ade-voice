@@ -51,3 +51,20 @@ test('a shared first clause can start once the draft differs from the question',
   answer:async(_,signal,preview)=>collectReply(stream(['朋友失业了，我该怎么安慰他','？可以先听他说。']),x=>x,preview)});
  assert.equal(output.split('\n')[0],'data: {"head":"朋友失业了，"}');
 });
+
+test('approved sentences are ordered and rejected tails stop progress',async()=>{
+ const snapshots=[];
+ const preview=Object.assign(s=>snapshots.push(s),{segments:true});
+ const parts=['谢谢你今天的帮助。','明天再聊。','不应发送。','后续也不发。'];
+ await collectReply(stream(parts),s=>s.includes('不应')?'拒绝':s.trim(),preview);
+ assert.deepEqual(snapshots,[parts[0],parts[0]+parts[1]]);
+});
+test('concise budget preserves detailed requests',async()=>{
+ const {tuneReply}=await import('../src/local-ai/reply-budget.mjs');
+ for(const q of ['工作怎么开口？','请详细分析工作上的顾虑']){
+  const body={messages:Array.from({length:11},()=>({content:'a'})),max_tokens:240};
+  tuneReply(body,[{content:q}],{});
+  assert.equal(body.max_tokens,q.includes('详细')?240:144);
+  assert.equal(body.messages.length,q.includes('详细')?11:7);
+ }
+});

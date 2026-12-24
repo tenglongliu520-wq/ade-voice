@@ -485,7 +485,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   let answer='';controller=new AbortController();let failed=false;
   try{
    const inline=service.tts&&$('#autoSpeak').checked&&!document.hidden&&audioContext?.createBuffer;
-   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline&&readyPacks.has(openingVersion)?{'X-Ade-Openings':openingVersion}:{}),...(inline&&readyPacks.has(extraVersion)?{'X-Ade-Extra':extraVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
+   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline?{'X-Ade-Stream':'sentences-v1'}:{}),...(inline&&readyPacks.has(openingVersion)?{'X-Ade-Openings':openingVersion}:{}),...(inline&&readyPacks.has(extraVersion)?{'X-Ade-Extra':extraVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
    markLatency(entry,'headersMs');
    const timing=entry.timing;
    timing.path=response.headers?.get('X-Ade-Path')||'unknown';
@@ -507,7 +507,18 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
      spoken+=cut;
     }
    }
-   while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.done)completed=true;if(packet.delta){markLatency(entry,"textMs");answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;prerecorded||=packet.prerecorded===true;if(!prerecorded)queueAvailable(false);}}}
+   while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.done){
+    completed=true;markLatency(entry,'completeMs');
+    if(packet.timing){
+     for(const k of ['gate','enqueue','queue','hostRound','collect','chat']){
+      if(Number.isFinite(packet.timing[k]))timing[k+'Ms']=packet.timing[k];
+     }
+     timing.polls=packet.timing.polls;
+     timing.outsideChatMs=Math.max(0,timing.completeMs-timing.chatMs);
+    }
+   }if(packet.delta){
+    if(packet.approved&&Number.isFinite(packet.approvedMs)&&timing.approvedMs===undefined)timing.approvedMs=packet.approvedMs;
+    markLatency(entry,"textMs");answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;prerecorded||=packet.prerecorded===true;if(!prerecorded)queueAvailable(packet.approved===true);}}}
    if(!completed)throw Error('这次回答连接中断，请重试');
    if(!answer.trim())throw Error('这次没有生成回答，请重试');
    history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);

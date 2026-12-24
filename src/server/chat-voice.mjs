@@ -58,6 +58,7 @@ export function prepareOpening(request,db){
 }
 export async function attachVoice(request,db,result,opening){
  if(request.method!=='POST'||request.headers.get('Accept')!=='application/x-ade-voice'||!result.ok||!db)return result;
+ if(result.headers.get('X-Ade-Path')==='sentences')return result;
  const original=await result.text();
  const fallback=()=>new Response(original,{headers:result.headers});
  let delta;

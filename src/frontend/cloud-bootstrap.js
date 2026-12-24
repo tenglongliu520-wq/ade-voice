@@ -2,7 +2,7 @@
  window.adeReady=Promise.resolve();
  // Begin the normal health checks while later deferred scripts are loading.
  // One same-origin request warms the connection used for chat and speech.
- const initial=fetch('/api/ade/chat',{headers:{'X-Ade-Probe':'both'},cache:'no-store',
+ const initial=window.adeEarlyProbe||fetch('/api/ade/chat',{headers:{'X-Ade-Probe':'both'},cache:'no-store',
   signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():null).catch(()=>null);
  const probes=new Map([['/api/ade/chat','ready'],['/api/ade/tts','voiceReady']]);
  window.adeTakeProbe=path=>{

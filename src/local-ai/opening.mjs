@@ -24,6 +24,7 @@ import {completeAdvice} from './brief-advice.mjs';
 // incomplete tokens or private reasoning to the voice queue.
 export async function collectReply(body,review,onHead,brief=null){
  const decoder=new TextDecoder();
+ let published='',blocked=false;
  let pending='',text=brief?.prefix||'',sent=false,complete=false;
  for await(const bytes of body){
   pending+=decoder.decode(bytes,{stream:true});
@@ -39,6 +40,21 @@ export async function collectReply(body,review,onHead,brief=null){
    if(brief){
     const sentence=completeAdvice(text,review);
     if(sentence)return sentence;
+   }
+   if(onHead?.segments){
+    // The relay carries cumulative approved text so skipped polls lose no sentences.
+    const draft=text.trimStart();
+    const end=Math.max(...['。','！','？','!','?','；'].map(c=>draft.lastIndexOf(c)))+1;
+    if(blocked||end<=published.length||end>320)continue;
+    const prefix=draft.slice(0,end),unit=prefix.slice(published.length).trim();
+    if(!unit||prefix.length<5)continue;
+    if(/[<>@0-9#*`]|https?:|www\./iu.test(prefix)||cleanSpeech(prefix)!==prefix||
+       review(prefix)!==prefix||review(unit)!==unit||review(draft)!==draft.trim()){
+     blocked=true;
+     continue;
+    }
+    if(onHead(prefix,prefix)!==false)published=prefix;
+    continue;
    }
    if(sent||!onHead)continue;
    const prefix=text.trimStart();

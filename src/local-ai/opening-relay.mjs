@@ -22,9 +22,9 @@ export function openingRelay({post,identity,local,onTiming=()=>{}}){
    for(const line of lines){
     if(!line.startsWith('data: '))continue;
     const part=JSON.parse(line.slice(6));
-    if(part.head&&!headMs){
-     headMs=Date.now()-start;
-     const data=await seal(key,'head:'+job.id,new TextEncoder().encode(part.head));
+    if(part.head&&(!headMs||part.approved===true)){
+     headMs||=Date.now()-start;
+     const data=await seal(key,'head:'+job.id,new TextEncoder().encode(part.approved===true?JSON.stringify({approved:part.head}):part.head));
      post({op:'head',id:job.id,payload:data}).catch(()=>{});
     }
     answer+=part.delta||'';

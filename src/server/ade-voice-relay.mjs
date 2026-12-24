@@ -53,7 +53,7 @@ export async function handleVoiceHost(request,db,token) {
       SELECT id FROM ade_voice_job WHERE state='waiting' AND host=? AND expires>? AND (?=0 OR id LIKE 'pcm-q%') ORDER BY expires-CASE WHEN id LIKE 'pcm-%' THEN 3500 ELSE 0 END LIMIT 1)
       RETURNING id,peer,payload`).bind(now+140000,peer,now,message.quick===true?1:0).first();
     if(job||Date.now()>=until||request.signal.aborted)return json({job:job||null});
-    await delay(420);
+    await delay(until-Date.now()>6500?180:360);
     }
   }
   if(op==='progress'&&typeof id==='string'&&id.startsWith('pcm-')&&id.length===36&&typeof payload==='string'&&payload.length<=1800000){
@@ -75,7 +75,7 @@ async function streamJob(request,db,key,id,now,deadline){
  const cleanup=()=>db.prepare('DELETE FROM ade_voice_job WHERE id=?').bind(id).run();
  async function next(){
   while(Date.now()<deadline&&!cancelled&&!request.signal.aborted){
-   await delay(Date.now()-now<9000?220:650);
+   await delay(!sent&&Date.now()-now<2200?120:Date.now()-now<9000?220:650);
    const row=await db.prepare("SELECT state,payload,expires FROM ade_voice_job WHERE id=?").bind(id).first();
    if(!row||row.expires<=Date.now()||row.state==='failed')throw Error('Voice unavailable');
    const done=row.state==='done';

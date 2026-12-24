@@ -15,7 +15,7 @@ async function fixture(){
  const identity=await voiceIdentity();
  sqlite.prepare('INSERT INTO ade_chat_host VALUES(1,?,?)').run(identity.publicKey,Date.now());
  const post=async data=>(await host(new Request(origin,{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({peer:identity.publicKey,...data})}),db,hash)).json();
- const ask=(content,preview)=>chat(new Request(origin,{method:'POST',headers:{origin,'Content-Type':'application/json',Accept:'application/x-ade-voice'},body:JSON.stringify({messages:[{role:'user',content}]})}),db,hash,preview);
+ const ask=(content,preview,segments=false)=>chat(new Request(origin,{method:'POST',headers:{origin,'Content-Type':'application/json',Accept:'application/x-ade-voice',...(segments?{'X-Ade-Stream':'sentences-v1'}:{})},body:JSON.stringify({messages:[{role:'user',content}]})}),db,hash,preview);
  return {post,ask,identity,sqlite};
 }
 test('reviewed template avoids queue, still rate limited',async()=>{
@@ -46,4 +46,23 @@ test('relay isolates timings from encrypted messages and preserves early preview
  assert.match(r.headers.get('Server-Timing'),/queue;dur=\d+, hostRound;dur=\d+, collect;dur=\d+/);
  assert.match(await r.text(),/具体是哪/);
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM ade_chat_job').get().n,0);
+});
+
+test('approved sentences arrive before completion, without duplicate text',async()=>{
+ const {ask,post,identity}=await fixture();
+ const response=await ask('客户对计划有意见，有什么建议？',()=>assert.fail(),true);
+ assert.equal(response.headers.get('X-Ade-Path'),'sentences');
+ const reader=response.body.getReader(),dec=new TextDecoder();
+ await reader.read();
+ const {job}=await post({op:'poll'});
+ const key=await sharedVoiceKey(identity.privateKey,job.peer);
+ const send=async(op,s)=>post({op,id:job.id,payload:await seal(key,(op==='done'?'reply':op)+':'+job.id,new TextEncoder().encode(s))});
+ const first='先问清楚对方的顾虑。',second='再确认截止日期。';
+ await send('head',JSON.stringify({approved:first}));
+ assert.equal(JSON.parse(dec.decode((await reader.read()).value).split('\n')[0].slice(6)).delta,first);
+ await send('head',JSON.stringify({approved:first+second}));
+ assert.equal(JSON.parse(dec.decode((await reader.read()).value).split('\n')[0].slice(6)).delta,second);
+ await send('done',first+second);
+ assert.ok(JSON.parse(dec.decode((await reader.read()).value).split('\n')[0].slice(6)).done);
+ assert.ok((await reader.read()).done);
 });
