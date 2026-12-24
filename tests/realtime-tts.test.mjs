@@ -28,7 +28,7 @@ function player(failure=false,chat=null,holdPlayback=false){
  const source=fs.readFileSync(new URL('../src/frontend/cloud-chat.js',import.meta.url),'utf8');
  new vm.Script(source); // The browser parses the entire chat script before starting playback.
  const prefix=source.slice(0,source.indexOf(' function combineDraft('));
- const sandbox={AbortSignal,performance,window:{AudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
+ const sandbox={AbortSignal,performance,window:{AudioContext:Context,OfflineAudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
  vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={warmOpenings,deviceClips,extraNames,extraVersion,openingVersion,openingNames,speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
  return {sandbox,calls,nodes,endings,get played(){return played}};
 }
@@ -234,7 +234,7 @@ test('invalid pack does not advertise local playback',async()=>{
  const p=player();
  p.sandbox.window.crypto=globalThis.crypto;
  p.sandbox.navigator={};
- p.sandbox.fetch=async()=>new Response(new Uint8Array(606720));
+ p.sandbox.fetch=async()=>new Response(new Uint8Array(64368));
  await p.sandbox.window.test.warmOpenings();
  assert.equal(p.sandbox.window.test.deviceClips.size,0);
 });
@@ -265,10 +265,27 @@ for(const extra of [false,true]){
   assert.ok(opening.take(openingNames[0]));
  }
 });
+test(header+' decoder failure never advertises partial playback',{skip:!process.env.ADE_OPENINGS_DIR},async()=>{
+ const p=player(),api=p.sandbox.window.test;
+ Object.assign(p.sandbox,{navigator:{},Response,Uint8Array});
+ p.sandbox.window.crypto=globalThis.crypto;
+ let calls=0;
+ p.sandbox.window.OfflineAudioContext=class{
+  async decodeAudioData(){
+   if(++calls===2)throw Error('unsupported frame');
+   return {duration:1};
+  }
+ };
+ p.sandbox.fetch=async url=>new Response(fs.readFileSync(process.env.ADE_OPENINGS_DIR+url));
+ await api.warmOpenings(extra);
+ assert.ok(calls>=2);
+ assert.equal(api.deviceClips.size,0);
+});
 test(header+' plays after text without a voice job',{skip:!process.env.ADE_OPENINGS_DIR},async()=>{
  const p=player(),api=p.sandbox.window.test;
  const ctx=p.sandbox.window.AudioContext.prototype;
  ctx.currentTime=0;
+ ctx.decodeAudioData=async()=>({duration:1});
  ctx.createBuffer=(_,size,rate)=>({sampleRate:rate,duration:size/rate,getChannelData:()=>new Float32Array(size)});
  p.sandbox.window.crypto=globalThis.crypto;
  Object.assign(p.sandbox,{navigator:{},Response,Uint8Array});

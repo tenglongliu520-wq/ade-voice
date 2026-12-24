@@ -1,6 +1,6 @@
-const extraVersion='cc81fb2613c594ab37fa05a0005bd3c9dda5295463d267f995359c96f48d850e';
+const extraVersion='32a404e8a4dc2f7cb67832b286241e16924b614a54f39cb22fbdc70f209070d4';
 const extraNames=["实在不好意思，", "我想跟你说声抱歉。", "想跟你商量一下，", "你可以先与同事沟通，", "你可以先给自己一些时间，", "你可以先冷静下来，", "你可以先与朋友沟通，", "你可以先与父母保持良好的沟通，", "你可以先和家人保持良好的沟通习惯，", "你可以先回顾一下今天的工作，", "你可以先通过日常交流和合作建立信任，"];
-const openingVersion='5c34a8c1df0c53358d0a12273e86d8cf6b8d75358c5ee966922bd4c9fac4d13a';
+const openingVersion='bd5f09ec22b8ef00b8db9b89f15d28cb08481acf8272ee11fa78cb316939631f';
 const openingNames=['你方便跟我调班吗？','想跟你换个班，','您现在方便吗？','这段时间不好受吧？','想跟您商量一下，','谢谢你帮忙！','这次多亏你了，'];
 function onDevice(request,head){
  return request.headers.get('X-Ade-Openings')===openingVersion&&openingNames.includes(head)||

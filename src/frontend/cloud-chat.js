@@ -184,15 +184,17 @@
   }
  }
  let pendingManifest=null,extraBuffer=0;
-const extraVersion='cc81fb2613c594ab37fa05a0005bd3c9dda5295463d267f995359c96f48d850e';
+const extraVersion='32a404e8a4dc2f7cb67832b286241e16924b614a54f39cb22fbdc70f209070d4';
 const extraNames=["实在不好意思，", "我想跟你说声抱歉。", "想跟你商量一下，", "你可以先与同事沟通，", "你可以先给自己一些时间，", "你可以先冷静下来，", "你可以先与朋友沟通，", "你可以先与父母保持良好的沟通，", "你可以先和家人保持良好的沟通习惯，", "你可以先回顾一下今天的工作，", "你可以先通过日常交流和合作建立信任，"];
-const openingVersion='5c34a8c1df0c53358d0a12273e86d8cf6b8d75358c5ee966922bd4c9fac4d13a';
+const openingVersion='bd5f09ec22b8ef00b8db9b89f15d28cb08481acf8272ee11fa78cb316939631f';
 const openingNames=['你方便跟我调班吗？','想跟你换个班，','您现在方便吗？','这段时间不好受吧？','想跟您商量一下，','谢谢你帮忙！','这次多亏你了，'];
  const deviceClips=new Map();
  const loading=new Set(),readyPacks=new Set();
  let voiceStop=null,draftReady=null;
  async function warmOpenings(extra=false){
   const version=extra?extraVersion:openingVersion;
+  const Decoder=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+  if(!Decoder)return;
   if(loading.has(version)||readyPacks.has(version)||document.hidden||!$('#autoSpeak').checked||
      navigator.connection?.saveData||!window.crypto?.subtle)return;
   loading.add(version);
@@ -201,15 +203,22 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
     cache:'force-cache',priority:'low',signal:AbortSignal.timeout(12000)});
    if(!response.ok)return;
    const data=await response.arrayBuffer();
-   const lengths=extra?[72960,76800,65280,122880,115200,99840,130560,161280,157440,145920,192000]:[76800,88320,111360,88320,69120,80640,92160];
+   const lengths=extra?[9624,9480,8088,11136,12552,8856,11088,17400,19872,15912,21240]:
+                       [10200,8808,9216,11352,8904,7152,8736];
    if(data.byteLength!==lengths.reduce((a,b)=>a+b,0))return;
    const hash=new Uint8Array(await window.crypto.subtle.digest('SHA-256',data));
    if(Array.from(hash,x=>x.toString(16).padStart(2,'0')).join('')!==version)return;
+   // Decode each independent MP3 before telling the relay it can omit audio.
+   const decoder=new Decoder(1,1,24000);
+   const names=extra?extraNames:openingNames;
    let offset=0;
-   (extra?extraNames:openingNames).forEach((name,i)=>{
-    deviceClips.set(name,new Uint8Array(data,offset,lengths[i]));
-    offset+=lengths[i];
-   });
+   const buffers=await Promise.all(lengths.map(size=>{
+    const start=offset;
+    offset+=size;
+    return decoder.decodeAudioData(data.slice(start,offset));
+   }));
+   if(buffers.some(buffer=>!(buffer.duration>0)))return;
+   names.forEach((name,i)=>deviceClips.set(name,buffers[i]));
    readyPacks.add(version);
   }catch{}finally{loading.delete(version);}
  }
@@ -256,12 +265,8 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    pcm.cancel().catch(()=>{});
   }
   if(deviceClips.has(text)&&audioContext?.createBuffer&&!signal.aborted){
-   let value=deviceClips.get(text);
    markLatency(entry,'deviceClipMs');
-   return {entry,text,pcm:{
-    async read(){const block=value;value=null;return block?{value:block,done:false}:{done:true};},
-    async cancel(){value=null;}
-   }};
+   return deviceClips.get(text);
   }
   await loadManifest();
   if(signal.aborted)throw signal.reason;
