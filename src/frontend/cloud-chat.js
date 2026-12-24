@@ -422,6 +422,26 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   };
   entry.article.append(button);
  }
+ let voiceProbe=null;
+ function ensureVoice(){
+  if(!voiceProbe)voiceProbe=probeVoice().finally(()=>{voiceProbe=null;});
+  return voiceProbe;
+ }
+ async function probeVoice(){
+  // Chat and the 05 voice are served by independent hosts.
+  try{
+   const response=await window.adeTakeProbe?.('/api/ade/tts')??await fetch('/api/ade/tts',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+   service.tts=response.ok&&(await response.json()).ready===true;
+   $('#voiceHealth').textContent=service.tts?'':'（语音暂离线）';
+  }catch{service.tts=false;$('#voiceHealth').textContent='（语音连接待确认）';}
+  if(service.tts)void warmOpenings();
+  $('#autoSpeak').disabled=!service.tts;
+  return service.tts;
+ }
+ async function checkVoice(){
+  await ensureVoice();
+  setTimeout(checkVoice,service.tts?30000:10000);
+ }
  async function send(text){
   text=text.trim();if(!text||busy||!service.ready||voiceMode||micStarting)return;
   if(input.maxLength>0&&text.length>input.maxLength){setStatus('文字超过'+input.maxLength+'字，草稿已完整保留，请精简后再发送。');return;}
@@ -440,6 +460,9 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    if(/^早上好[呀啊早]?[！!。]*$/u.test(text))loadFixed('/voice-05/morning-greeting.wav').catch(()=>{});
   }
   entry.timing=window.adeLastTiming={start:sentAt,...inputTiming};
+  const sequence=speechSequence;
+  const pendingVoice=!service.tts&&$('#autoSpeak').checked&&!document.hidden?ensureVoice():null;
+  if(pendingVoice)pendingVoice.then(ok=>markLatency(entry,ok?'voiceReadyMs':'voiceUnavailableMs'));
   let answer='';controller=new AbortController();let failed=false;
   try{
    const inline=service.tts&&$('#autoSpeak').checked&&!document.hidden&&audioContext?.createBuffer;
@@ -449,6 +472,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    if(response.headers?.get('Content-Type')==='application/x-ade-voice')response=await openReply(response,entry);
    const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',spoken=0,completed=false,queued=false,prerecorded=false;
    function queueAvailable(flush){
+    if(!service.tts||sequence!==speechSequence)return;
     let cut;
     while((cut=speechBoundary(answer.slice(spoken),flush,spoken===0))>0){
      queued=queueSpeech(answer.slice(spoken,spoken+cut),entry)||queued;
@@ -459,8 +483,19 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    if(!completed)throw Error('这次回答连接中断，请重试');
    if(!answer.trim())throw Error('这次没有生成回答，请重试');
    history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);
-   if(prerecorded)queued=queueSpeech(answer,entry);
-   else queueAvailable(true);
+   function finishSpeech(){
+    if(ticket!==turn||sequence!==speechSequence||voiceMode||micStarting||listening)return;
+    if(prerecorded)queued=queueSpeech(answer,entry);
+    else queueAvailable(true);
+   }
+   finishSpeech();
+   // The first health response can arrive after the complete text reply.
+   // Never delay rendering or keep the composer locked while waiting.
+   if(!queued&&!service.tts&&pendingVoice){
+    pendingVoice.then(ok=>{
+     if(ok&&!failed&&!entry.muted&&$('#autoSpeak').checked&&!document.hidden)finishSpeech();
+    });
+   }
    if(queued&&!speechFailed){
     const replay=document.createElement('button');
     replay.type='button';replay.className='replay';replay.textContent='▶ 重听';
@@ -552,17 +587,6 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
  $('#motion').onclick=event=>{const paused=event.currentTarget.getAttribute('aria-pressed')!=='true';avatar.setPaused(paused);event.currentTarget.setAttribute('aria-pressed',String(paused));event.currentTarget.textContent=paused?'开启动作':'暂停人物动作';};
  $('#prompts').querySelectorAll('button').forEach(button=>button.onclick=()=>send(button.textContent));
  document.addEventListener('visibilitychange',()=>{if(document.hidden){holdVoice.cancel();if(voiceMode)reviewTranscript(partialText,'录音已暂停，草稿已保留；回来后请校对再发送。');else endVoice();stopSpeech();}});window.addEventListener('pagehide',()=>{holdVoice.cancel();endVoice();controller?.abort();stopSpeech();});
- async function checkVoice(){
-  // Chat and the 05 voice are served by independent hosts.
-  try{
-   const response=await window.adeTakeProbe?.('/api/ade/tts')??await fetch('/api/ade/tts',{cache:'no-store',signal:AbortSignal.timeout(6000)});
-   service.tts=response.ok&&(await response.json()).ready===true;
-   $('#voiceHealth').textContent=service.tts?'':'（语音暂离线）';
-  }catch{service.tts=false;$('#voiceHealth').textContent='（语音连接待确认）';}
-  if(service.tts)void warmOpenings();
-  $('#autoSpeak').disabled=!service.tts;
-  setTimeout(checkVoice,service.tts?30000:10000);
- }
  async function check(){
   await window.adeReady;
   let ready=false;
@@ -580,6 +604,6 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   setTimeout(check,ready?30000:10000);
  }
  $('#autoSpeak').disabled=true;
- check();checkVoice();
+ check();void warmOpenings();checkVoice();
 
 })();

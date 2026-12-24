@@ -29,7 +29,7 @@ function player(failure=false,chat=null,holdPlayback=false){
  new vm.Script(source); // The browser parses the entire chat script before starting playback.
  const prefix=source.slice(0,source.indexOf(' function combineDraft('));
  const sandbox={AbortSignal,performance,window:{AudioContext:Context,OfflineAudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
- vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={warmOpenings,deviceClips,extraNames,extraVersion,openingVersion,openingNames,speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
+ vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={service,ensureVoice,warmOpenings,deviceClips,extraNames,extraVersion,openingVersion,openingNames,speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
  return {sandbox,calls,nodes,endings,get played(){return played}};
 }
 const settle=()=>new Promise(r=>setTimeout(r,20));
@@ -308,4 +308,30 @@ test(header+' plays after text without a voice job',{skip:!process.env.ADE_OPENI
  const timing=p.sandbox.window.adeLastTiming;
  assert.ok(timing.playMs>=timing.deviceClipMs&&timing.deviceClipMs>=timing.textMs);
 });
+}
+
+for(const action of ['ready','cancel','offline','disable']){
+ test('late voice probe after complete reply: '+action,async()=>{
+  const p=player(false,'data: {"delta":"Hello world!"}\n\ndata: {"done":true}\n\n');
+  const api=p.sandbox.window.test;
+  api.service.tts=false;
+  let release,probes=0;
+  const original=p.sandbox.fetch;
+  p.sandbox.fetch=(url,options)=>{
+   if(url!=='/api/ade/tts'||options.method==='POST')return original(url,options);
+   probes++;
+   return new Promise(resolve=>{release=resolve});
+  };
+  p.sandbox.navigator={connection:{saveData:true}};
+  const probe=api.ensureVoice();
+  await api.send('hello');
+  assert.equal(probes,1);
+  assert.equal(p.played,0);
+  assert.ok(p.sandbox.window.adeLastTiming.textMs>=0);
+  if(action==='cancel')api.stopSpeech();
+  if(action==='disable')p.sandbox.document.querySelector('#autoSpeak').checked=false;
+  release(Response.json({ready:action!=='offline'}));
+  await probe;await settle();
+  assert.equal(p.played,action==='ready'?1:0);
+ });
 }
