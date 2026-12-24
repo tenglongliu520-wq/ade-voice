@@ -29,7 +29,7 @@ function player(failure=false,chat=null,holdPlayback=false){
  new vm.Script(source); // The browser parses the entire chat script before starting playback.
  const prefix=source.slice(0,source.indexOf(' function combineDraft('));
  const sandbox={AbortSignal,performance,window:{AudioContext:Context,OfflineAudioContext:Context},document,CompanionAvatar:class{setState(){}},AbortController,TextDecoder,WebSocket,queueMicrotask,fetch:async(url,options)=>{calls.push({url,options});if(url==='/api/ade/chat')return new Response(chat);if(url.includes('manifest'))return {ok:true,json:async()=>({voice:'05',voice_id:'Y07',clips:[{text:'预录回答',src:'/voice-05/clip.wav'},{text:selectedLine,src:'/voice-05/reference.wav'}]})};return failure?{ok:false,json:async()=>({detail:'语音服务尚未连接'})}:{ok:true,arrayBuffer:async()=>new ArrayBuffer(8)}}};
- vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={service,ensureVoice,warmOpenings,deviceClips,extraNames,extraVersion,openingVersion,openingNames,speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
+ vm.runInNewContext(prefix+'service.ready=true;service.tts=true;window.test={initialPcmBytes,service,ensureVoice,warmOpenings,deviceClips,extraNames,extraVersion,openingVersion,openingNames,speechBoundary,send,queueSpeech,stopSpeech,addDeviceRead};})();',sandbox);
  return {sandbox,calls,nodes,endings,get played(){return played}};
 }
 const settle=()=>new Promise(r=>setTimeout(r,20));
@@ -353,4 +353,51 @@ test('approved audio starts before EOF and each new sentence plays exactly once'
  assert.equal(p.played,2);
  assert.equal(p.sandbox.window.adeLastTiming.approvedMs,10);
  assert.deepEqual(p.calls.filter(c=>c.url==='/api/ade/tts').map(c=>JSON.parse(c.options.body).text),['先了解真实需求。','再商量下一步。']);
+});
+
+for(const empty of [false,true]){
+ test('mixed response '+(empty?'retries empty audio once':'starts on 16 KiB before text and audio EOF'),async()=>{
+  const {frame,firstVoice}=await import('../src/server/chat-voice.mjs');
+  const p=player(),ctx=p.sandbox.window.AudioContext.prototype;
+  ctx.currentTime=0;
+  ctx.createBuffer=(_,size,rate)=>({sampleRate:rate,duration:size/rate,getChannelData:()=>new Float32Array(size)});
+  Object.assign(p.sandbox,{ReadableStream,Uint8Array});
+  let wire,source;
+  const original=p.sandbox.fetch;
+  p.sandbox.fetch=(url,options)=>{
+   if(url!=='/api/ade/chat')return original(url,options);
+   assert.equal(options.headers['X-Ade-Audio'],'pcm-v1');
+   return new Response(new ReadableStream({start(c){wire=c}}),{headers:{'Content-Type':'application/x-ade-mixed'}});
+  };
+  const sending=p.sandbox.window.test.send('怎么开口？');
+  const emit=(type,data)=>{
+   const bytes=frame(type,data);
+   for(const part of [bytes.slice(0,3),bytes.slice(3,17),bytes.slice(17)])if(part.length)wire.enqueue(part);
+  };
+  const packet=obj=>emit(0,new TextEncoder().encode(JSON.stringify(obj)));
+  const phrase='我们先了解一下情况。';
+  const req=new Request('https://test.invalid');
+  const {head,task}=firstVoice(req,{},phrase,emit,req.signal,async()=>new Response(
+   new ReadableStream({start(c){source=c}}),{headers:{'Content-Type':'audio/L16'}}));
+  emit(3,new Uint8Array(64));
+  packet({delta:phrase,inlineHead:head,approved:true,voiceStartMs:123});
+  if(!empty){
+   source.enqueue(new Uint8Array(16384));await settle();
+   assert.equal(p.played,1);
+   assert.equal(p.sandbox.window.adeLastTiming.completeMs,undefined);
+  }
+  source.close();await task;
+  packet({done:true});wire.close();await sending;await settle();
+  assert.equal(p.played,1);
+  assert.equal(p.sandbox.window.adeLastTiming.voiceStartMs,123);
+  assert.equal(p.calls.filter(x=>x.url==='/api/ade/tts').length,empty?1:0);
+ });
+}
+
+test('first packet pacing expands the buffer for slow delivery only',()=>{
+ const threshold=player().sandbox.window.test.initialPcmBytes;
+ assert.equal(threshold(16384,10),16384);
+ assert.equal(threshold(16384,275),32768);
+ assert.equal(threshold(16384,967),65536);
+ assert.equal(threshold(65536,6000),65536);
 });

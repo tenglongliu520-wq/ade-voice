@@ -1,3 +1,4 @@
+import {firstVoice,frame} from './chat-voice.mjs';
 import {quickReply} from '../local-ai/quick-reply.mjs';
 import {preset,review} from './reply-review.mjs';
 import {voiceIdentity as identity,sharedVoiceKey as derive,seal,unseal} from './ade-voice-envelope.mjs';
@@ -23,7 +24,7 @@ async function digest(s){
 async function live(db){
  return db.prepare('SELECT peer FROM ade_chat_host WHERE id=1 AND seen>?').bind(Date.now()-45000).first();
 }
-export async function chat(req,db,hash,preview=null){
+export async function chat(req,db,hash,preview=null,voiceDb=null){
  const start=Date.now();
  const trace=crypto.randomUUID();
  const measures={};
@@ -72,30 +73,54 @@ export async function chat(req,db,hash,preview=null){
   measures.enqueue=queued-start-measures.gate;
   let polls=0,cancelled=false,published='',seen='';
   if(segments){
+   const mixed=!!voiceDb&&req.headers.get('X-Ade-Audio')==='pcm-v1';
+   const abort=new AbortController();
+   req.signal.addEventListener('abort',()=>abort.abort(),{once:true});
    const stream=new ReadableStream({
     start(controller){
      void (async()=>{
+     let audio=null,attempted=false;
+     let firstBlock=true;
+     const emit=(type,bytes)=>{
+      if(cancelled||abort.signal.aborted)return;
+      if(type===1&&firstBlock){
+       firstBlock=false;
+       controller.enqueue(frame(0,utf.encode(JSON.stringify({cloudPcmMs:Date.now()-start}))));
+      }
+      controller.enqueue(frame(type,bytes));
+     };
      const send=packet=>{
       if(cancelled)return;
+      if(mixed){
+       if(packet.delta&&!attempted){
+        attempted=true;
+        audio=firstVoice(req,voiceDb,packet.delta,emit,abort.signal);
+        if(audio){packet.inlineHead=audio.head;packet.voiceStartMs=Date.now()-start;}
+       }
+       emit(0,utf.encode(JSON.stringify(packet)));
+       return;
+      }
       const pad=packet.approved?': '+' '.repeat(4096)+'\n\n':'';
       controller.enqueue(utf.encode('data: '+JSON.stringify(packet)+'\n\n'+pad));
      };
      try{
       // Event-stream comments give small approved packets room to clear buffering proxies.
-      controller.enqueue(utf.encode(': '+ ' '.repeat(4096)+'\n\n'));
+      if(mixed)emit(3,new Uint8Array(4096));
+      else controller.enqueue(utf.encode(': '+ ' '.repeat(4096)+'\n\n'));
       const response=await poll(send);
       if(!response.ok)throw Error('relay');
       const final=JSON.parse((await response.text()).split('\n')[0].slice(6)).delta;
       if(!final.startsWith(published)||review(final)!==final)throw Error('review');
       if(final.length>published.length)send({delta:final.slice(published.length)});
       send({done:true,timing:{...measures,chat:Date.now()-start,polls}});
-     }catch{send({error:'本次回答未完整通过检查或连接已中断，请重试。'});}
+      await audio?.task;
+     }catch{send({error:'本次回答未完整通过检查或连接已中断，请重试。'});abort.abort();}
      finally{if(!cancelled)controller.close();}
      })();
     },
-    cancel(){cancelled=true;}
+    cancel(){cancelled=true;abort.abort();}
    });
-   return new Response(stream,{headers:{...headers('sentences'),'X-Accel-Buffering':'no','Content-Encoding':'identity','Cache-Control':'no-store, no-transform'}});
+   return new Response(stream,{headers:{...headers('sentences'),...(mixed?{'Content-Type':'application/x-ade-mixed'}:{}),'X-Accel-Buffering':'no','Content-Encoding':'identity','Cache-Control':'no-store, no-transform'}});
   }
   return await poll();
   async function poll(send){

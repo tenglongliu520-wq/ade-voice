@@ -100,3 +100,47 @@ export async function attachVoice(request,db,result,opening){
  });
  return new Response(body,{headers});
 }
+
+// Multiplexed replies: one byte type, four byte big-endian payload length.
+// 0 JSON, 1 mono 24 kHz L16, 2 audio end, 3 transport padding.
+export function frame(type,bytes){
+ const out=new Uint8Array(5+bytes.length);
+ out[0]=type;
+ new DataView(out.buffer).setUint32(1,bytes.length);
+ out.set(bytes,5);
+ return out;
+}
+export function firstVoice(request,db,text,emit,signal,synthesize=pullSynthesis){
+ const head=cleanSpeech(text.slice(0,speechBoundary(text,true,true)));
+ if(!db||signal.aborted||onDevice(request,head)||!head||head.length>42||!/[\p{L}\p{N}]/u.test(head))return null;
+ const abort=new AbortController();
+ const stop=()=>abort.abort();
+ signal.addEventListener('abort',stop,{once:true});
+ const timer=setTimeout(stop,10000);
+ const task=(async()=>{
+  let reader,total=0;
+  try{
+   const query=new Request(request.url,{headers:{Accept:'audio/L16'},signal:abort.signal});
+   const r=await synthesize(query,db,head);
+   if(!r?.ok||!r.headers.get('Content-Type')?.startsWith('audio/L16')){
+    await r?.body?.cancel();return;
+   }
+   reader=r.body.getReader();
+   for(;;){
+    const {value,done}=await reader.read();
+    if(done||signal.aborted)break;
+    if(!value?.length)continue;
+    clearTimeout(timer);
+    total+=value.length;
+    if(total>1300000)break;
+    for(let i=0;i<value.length;i+=16384)emit(1,value.subarray(i,i+16384));
+   }
+  }catch{}finally{
+   clearTimeout(timer);
+   signal.removeEventListener('abort',stop);
+   reader?.cancel().catch(()=>{});
+   if(!signal.aborted)emit(2,new Uint8Array());
+  }
+ })();
+ return {head,task};
+}

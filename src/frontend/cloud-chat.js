@@ -179,6 +179,56 @@
   if(clause>=14)return clause+1;
   return /[\ud800-\udbff]$/.test(prefix)?41:42;
  }
+ // Decode split headers, multibyte JSON and PCM without waiting for the whole reply.
+ async function* replyPackets(response,entry){
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  const mixed=response.headers?.get('Content-Type')?.startsWith('application/x-ade-mixed');
+  let bytes=new Uint8Array(),pending='',audio=null,ended=false,received=0;
+  const close=()=>{if(audio){audio.close();audio=null;}};
+  try{
+   for(;;){
+    const {done,value}=await reader.read();
+    if(done){ended=true;break;}
+    if(!mixed){
+     pending+=decoder.decode(value,{stream:true});
+     const lines=pending.split('\n');pending=lines.pop();
+     for(const line of lines)if(line.startsWith('data: '))yield JSON.parse(line.slice(6));
+     continue;
+    }
+    if(!bytes.length)bytes=value;
+    else{
+     const joined=new Uint8Array(bytes.length+value.length);
+     joined.set(bytes);joined.set(value,bytes.length);bytes=joined;
+    }
+    while(bytes.length>=5){
+     const type=bytes[0],size=new DataView(bytes.buffer,bytes.byteOffset).getUint32(1);
+     if(size>65536||type>3)throw Error('响应格式异常');
+     if(bytes.length<size+5)break;
+     const block=bytes.subarray(5,5+size);
+     bytes=bytes.subarray(5+size);
+     if(type===0){
+      const packet=JSON.parse(decoder.decode(block));
+      if(Number.isFinite(packet.cloudPcmMs))entry.timing.cloudPcmMs=packet.cloudPcmMs;
+      if(packet.inlineHead){
+       entry.timing.voiceStartMs=packet.voiceStartMs;
+       const pcm=new ReadableStream({start(c){audio=c;},cancel(){audio=null;}});
+       entry.inline={head:packet.inlineHead,pcm:pcm.getReader(),mixed:true};
+      }
+      yield packet;
+     }else if(type===1&&audio){
+      received+=size;
+      if(received>1300000)throw Error('音频过长');
+      markLatency(entry,'wirePcmMs');
+      audio.enqueue(block);
+     }else if(type===2)close();
+    }
+   }
+   if(bytes.length)throw Error('回答连接中断');
+  }finally{
+   close();
+   if(!ended)reader.cancel().catch(()=>{});
+  }
+ }
  async function openReply(response,entry){
   const reader=response.body.getReader();
   let line=new Uint8Array();
@@ -264,7 +314,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
  async function prepareSpeech(text,signal,entry=speechEntry){
   markLatency(entry,"prepareMs");
   if(entry?.inline){
-   const {head,pcm}=entry.inline;
+   const {head,pcm,mixed}=entry.inline;
    entry.inline=null;
    if(head===text){
     signal.addEventListener('abort',()=>pcm.cancel().catch(()=>{}),{once:true});
@@ -274,7 +324,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
     try{first=await pcm.read();}catch(error){if(signal.aborted)throw error;}
     if(signal.aborted)throw signal.reason;
     if(first&&!first.done){
-     return {entry,text,pcm:{
+     return {entry,text,mixed,pcm:{
       read(){if(!first)return pcm.read();const block=first;first=null;return Promise.resolve(block);},
       cancel:()=>pcm.cancel()
      }};
@@ -297,7 +347,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    markLatency(entry,'fixedReadyMs');
    return decoded;
   }
-  const response=await fetch('/api/ade/tts',{method:'POST',headers:{'Content-Type':'application/json',Accept:audioContext?.createBuffer?'audio/L16':'audio/wav'},body:JSON.stringify({text}),signal});
+  const response=await fetch('/api/ade/tts',{method:'POST',priority:'high',headers:{'Content-Type':'application/json',Accept:audioContext?.createBuffer?'audio/L16':'audio/wav'},body:JSON.stringify({text}),signal});
   if(!response.ok){
    const error=await response.json().catch(()=>({}));
    throw Error(error.detail||'阿德的声音暂时无法播放，请稍后再试。');
@@ -311,7 +361,16 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   markLatency(entry,"decodeMs");
   return decoded;
  }
- async function playPcm({pcm,entry,text},sequence){
+ // 24 kHz mono L16 consumes 48 bytes/ms. Only grow the initial buffer
+ // when fragmented packets approach or fall below real-time delivery.
+ function initialPcmBytes(bytes,elapsed){
+  if(bytes<16384)return 16384;
+  if(elapsed*48>=bytes)return 65536;
+  if(elapsed*64>=bytes)return 32768;
+  return 16384;
+ }
+ async function playPcm({pcm,entry,text,mixed},sequence){
+  let firstAt=null,initial=mixed?16384:text.length>18?116160:text.length>5?61440:30720;
   const analyser=audioContext.createAnalyser(),sources=new Set(),faces=[];
   analyser.fftSize=256;analyser.connect(audioContext.destination);avatar.analyser=analyser;
   let tail=0,last=Promise.resolve(),saved=new Uint8Array(),total=0,stopped=false;
@@ -338,7 +397,14 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
      markLatency(entry,'downloadMs');
      if(!total||saved.length%2)throw Error('音频不完整');
      if(!saved.length)break;
-    }else if(saved.length<(tail?7680:(text.length>18?116160:text.length>5?61440:30720)+extraBuffer))continue;
+    }else{
+     if(!tail&&mixed&&saved.length){
+      firstAt??=performance.now();
+      initial=Math.max(initial,initialPcmBytes(saved.length,performance.now()-firstAt));
+     }
+     if(saved.length<(tail?7680:initial+extraBuffer))continue;
+    }
+    if(!tail&&mixed&&entry?.timing)entry.timing.startBufferBytes=saved.length;
     const count=Math.floor(saved.length/2),view=new DataView(saved.buffer,saved.byteOffset);
     const block=audioContext.createBuffer(1,count,24000),samples=block.getChannelData(0);
     for(let i=0;i<count;i++)samples[i]=view.getInt16(i*2,false)/32768;
@@ -485,7 +551,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   let answer='';controller=new AbortController();let failed=false;
   try{
    const inline=service.tts&&$('#autoSpeak').checked&&!document.hidden&&audioContext?.createBuffer;
-   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline?{'X-Ade-Stream':'sentences-v1'}:{}),...(inline&&readyPacks.has(openingVersion)?{'X-Ade-Openings':openingVersion}:{}),...(inline&&readyPacks.has(extraVersion)?{'X-Ade-Extra':extraVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
+   let response=await fetch('/api/ade/chat',{method:'POST',priority:'high',headers:{'Content-Type':'application/json',...(inline?{'X-Ade-Stream':'sentences-v1','X-Ade-Audio':'pcm-v1'}:{}),...(inline&&readyPacks.has(openingVersion)?{'X-Ade-Openings':openingVersion}:{}),...(inline&&readyPacks.has(extraVersion)?{'X-Ade-Extra':extraVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
    markLatency(entry,'headersMs');
    const timing=entry.timing;
    timing.path=response.headers?.get('X-Ade-Path')||'unknown';
@@ -498,7 +564,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    if(timing.chatMs!==undefined)timing.outsideChatMs=Math.max(0,timing.headersMs-timing.chatMs);
    if(!response.ok){const result=await response.json().catch(()=>({}));throw Error(result.detail||'阿德暂时没能连接，请稍后重试');}
    if(response.headers?.get('Content-Type')==='application/x-ade-voice')response=await openReply(response,entry);
-   const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',spoken=0,completed=false,queued=false,prerecorded=false;
+   let spoken=0,completed=false,queued=false,prerecorded=false;
    function queueAvailable(flush){
     if(!service.tts||sequence!==speechSequence)return;
     let cut;
@@ -507,7 +573,8 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
      spoken+=cut;
     }
    }
-   while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.startsWith('data: '))continue;const packet=JSON.parse(line.slice(6));if(packet.error)throw Error(packet.error);if(packet.done){
+   for await(const packet of replyPackets(response,entry)){
+    if(packet.error)throw Error(packet.error);if(packet.done){
     completed=true;markLatency(entry,'completeMs');
     if(packet.timing){
      for(const k of ['gate','enqueue','queue','hostRound','collect','chat']){
@@ -518,7 +585,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
     }
    }if(packet.delta){
     if(packet.approved&&Number.isFinite(packet.approvedMs)&&timing.approvedMs===undefined)timing.approvedMs=packet.approvedMs;
-    markLatency(entry,"textMs");answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;prerecorded||=packet.prerecorded===true;if(!prerecorded)queueAvailable(packet.approved===true);}}}
+    markLatency(entry,"textMs");answer+=packet.delta;entry.body.textContent=answer;log.scrollTop=log.scrollHeight;prerecorded||=packet.prerecorded===true;if(!prerecorded)queueAvailable(packet.approved===true||!!packet.inlineHead);}}
    if(!completed)throw Error('这次回答连接中断，请重试');
    if(!answer.trim())throw Error('这次没有生成回答，请重试');
    history=[...requestHistory,{role:'assistant',content:answer}].slice(-20);
