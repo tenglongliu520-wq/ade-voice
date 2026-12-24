@@ -1,3 +1,4 @@
+import {collectPcm} from './pcm-progress.mjs';
 import {splitVoice,joinWav} from './wav-parts.mjs';
 import {transport} from './relay-transport.mjs';
 import {spawn} from 'node:child_process';
@@ -41,27 +42,8 @@ async function report(op,data={}){
   return response.json();
 }
 const pcmCache=new Map();
-async function streamPcm(response,job,key){
-  const chunks=[];
-  let length=0,reported=0,pending=null,stopped=false;
-  for await(const chunk of response.body){
-    chunks.push(chunk);
-    length+=chunk.length;
-    if(length>1300000||stopped)throw Error('Voice stream cancelled');
-    if(!pending&&length-reported>=(reported>=122880?48000:30720)){
-      reported=length-length%2;
-      const snapshot=Buffer.concat(chunks).subarray(0,reported);
-      pending=seal(key,'part:'+job.id,snapshot)
-        .then(payload=>report('progress',{id:job.id,payload}))
-        .then(data=>{stopped=data.accepted===false;})
-        .catch(()=>{}).finally(()=>{pending=null;});
-    }
-  }
-  await pending;
-  if(stopped||!length||length%2)throw Error('Invalid stream');
-  return Buffer.concat(chunks);
-}
-async function generate(text,stream,job,key){
+async function generate(text,stream,job,key,stats){
+  const started=performance.now();
   const response=await fetch(local+'/tts',{method:'POST',headers:{Accept:stream?'audio/L16':'audio/wav','Content-Type':'application/json','Authorization':'Bearer '+localToken},body:JSON.stringify({text,voice:'05',voice_id:'Y07'}),signal:AbortSignal.timeout(140000)});
   if(!response.ok||response.headers.get('X-Ade-Voice')!=='05-Y07'||response.headers.get('X-Ade-Engine')!==engine||!response.headers.get('Content-Type')?.startsWith(stream?'audio/L16':'audio/wav'))throw Error('Synthesis failed');
   // Fixed clips already have a complete body. Avoid sending a progress copy.
@@ -71,17 +53,24 @@ async function generate(text,stream,job,key){
     if(clip.length!==size)throw Error('Incomplete fixed clip');
     return clip;
   }
-  return stream?await streamPcm(response,job,key):await response.arrayBuffer();
+  if(!stream)return response.arrayBuffer();
+  stats.headersMs=Math.round(performance.now()-started);
+  return collectPcm(response.body,text.length,async bytes=>{
+    const payload=await seal(key,'part:'+job.id,bytes);
+    return report('progress',{id:job.id,payload});
+  },stats);
+
 }
 async function perform(job){
   const key=await sharedVoiceKey(identity.privateKey,job.peer);
   const text=new TextDecoder().decode(await unseal(key,job.id,job.payload));
   const start=performance.now();
   const stream=nativeDir&&job.id.startsWith('pcm-');
+  const stats={};
   let bytes=stream&&pcmCache.get(text);
   if(!bytes){
   const {parts}=splitVoice(text);
-  if(stream||!nativeDir||parts.length===1)bytes=await generate(text,stream,job,key);
+  if(stream||!nativeDir||parts.length===1)bytes=await generate(text,stream,job,key,stats);
   else{
     const wav=[];
     for(const part of parts){
@@ -106,7 +95,7 @@ async function perform(job){
   const generated=performance.now();
   const payload=await seal(key,job.id,bytes);
   for(let i=0;;i++){try{await report('done',{id:job.id,payload});break;}catch(e){if(i>=2)throw e;await sleep(1000);}}
-  console.log('Voice ms '+JSON.stringify({local:Math.round(generated-start),return:Math.round(performance.now()-generated)}));
+  console.log('Voice ms '+JSON.stringify({...stats,local:Math.round(generated-start),return:Math.round(performance.now()-generated)}));
 }
 const readyDeadline=Date.now()+180000;
 for(;;){

@@ -24,6 +24,19 @@ def torch_synth(args,reference,reference_text):
     return synthesize,f'qwen3-tts-{size}-base','05-full-reference'
 
 
+# These isolated native chunks were measured with the 05/Y07 Q8 voice.
+# Do not apply globally: some phrases run longer with a terminal stop.
+_TERMINAL_PAUSE = frozenset((
+    '你可以先明确会议的主题和重点，',
+    '你可以先与新同事进行深入的沟通，',
+    '你可以先整理好手头的资料，',
+))
+
+
+def stream_phrase(text):
+    return text[:-1]+'。' if text in _TERMINAL_PAUSE else text
+
+
 def short_stream_limit(text):
     # 12 Hz codec. Bound runaway streaming only for short Mandarin phrases.
     import re
@@ -153,7 +166,7 @@ def main():
                 started=time.monotonic()
                 if streaming:
                     first=None
-                    for block in synthesize.stream(text.strip(),limit=short_stream_limit(text.strip())):
+                    for block in synthesize.stream(stream_phrase(text.strip()),limit=short_stream_limit(text.strip())):
                         if first is None:
                             first=time.monotonic()
                             self.send_response(200)

@@ -37,6 +37,13 @@ class FixedOpenings(unittest.TestCase):
             self.assertEqual(seen.count(ADVICE[0][:-1]+'。'), 1)
             self.assertEqual(load_openings(Path(tmp), {}, host_only=True), clips)
 
+    def test_terminal_pause_only_changes_measured_native_clips(self):
+        from serve_selected_voice import stream_phrase
+        self.assertEqual(stream_phrase('你可以先明确会议的主题和重点，'), '你可以先明确会议的主题和重点。')
+        for text in ('你可以先深呼吸，', '你可以先说说自己的感受，',
+                     '你可以先明确会议的主题和重点，然后展开。', '今天14:30，'):
+            self.assertEqual(stream_phrase(text), text)
+
     def test_short_mandarin_limit(self):
         from serve_selected_voice import short_stream_limit
         self.assertEqual(short_stream_limit('在与朋友相处时，'), 72)
