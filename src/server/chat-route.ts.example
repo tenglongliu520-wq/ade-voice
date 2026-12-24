@@ -2,7 +2,16 @@ import {attachVoice,prepareOpening} from '../../../../server/chat-voice.mjs';
 import {env} from 'cloudflare:workers';
 import {chat} from '../../../../server/chat-queue.mjs';
 export const dynamic='force-dynamic';
-export const GET=(request:Request)=>chat(request,env.DB,env.ADE_CHAT_HOST_HASH);
+export const GET=async(request:Request)=>{
+ if(request.headers.get('X-Ade-Probe')!=='both')return chat(request,env.DB,env.ADE_CHAT_HOST_HASH);
+ const now=Date.now();
+ try{
+  const row=await env.DB.prepare('SELECT EXISTS(SELECT 1 FROM ade_chat_host WHERE id=1 AND seen>?) AS talking, EXISTS(SELECT 1 FROM ade_voice_host WHERE id=1 AND seen>?) AS speaking')
+   .bind(now-45000,now-60000).first<{talking:number,speaking:number}>();
+  return Response.json({ready:!!(env.ADE_CHAT_HOST_HASH&&row?.talking),voiceReady:env.ADE_VOICE_HOST_TOKEN?!!row?.speaking:!!(env.ADE_TTS_URL&&env.ADE_TTS_TOKEN)},
+   {headers:{'Cache-Control':'no-store','Vary':'X-Ade-Probe'}});
+ }catch{return chat(request,env.DB,env.ADE_CHAT_HOST_HASH);}
+};
 export const POST=async(request:Request)=>{
  const db=env.ADE_VOICE_HOST_TOKEN?env.DB:undefined;
  const opening=prepareOpening(request,db);

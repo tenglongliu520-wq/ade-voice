@@ -136,6 +136,25 @@
  }
 
  // Cut at natural breaks. Hold unfinished text until the next stream chunk.
+ // Match finished resources by trace, never by position among concurrent GETs.
+ if(window.PerformanceObserver){
+  try{
+   const observer=new window.PerformanceObserver(list=>{
+    const t=window.adeLastTiming;
+    if(!t?.trace)return;
+    for(const r of list.getEntries()){
+     if(!r.serverTiming?.some(m=>m.name==='trace'&&m.description===t.trace))continue;
+     t.protocol=r.nextHopProtocol;
+     t.dnsMs=Math.round(r.domainLookupEnd-r.domainLookupStart);
+     t.connectMs=Math.round(r.connectEnd-r.connectStart);
+     t.tlsMs=r.secureConnectionStart?Math.round(r.connectEnd-r.secureConnectionStart):0;
+     t.firstByteMs=Math.round(r.responseStart-r.requestStart);
+     t.transferMs=Math.round(r.responseEnd-r.responseStart);
+    }
+   });
+   observer.observe({type:'resource'});
+  }catch{}
+ }
  function markLatency(entry,name){
   const timing=entry?.timing;
   if(!timing||timing!==window.adeLastTiming||name in timing)return;
@@ -468,6 +487,15 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    const inline=service.tts&&$('#autoSpeak').checked&&!document.hidden&&audioContext?.createBuffer;
    let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline&&readyPacks.has(openingVersion)?{'X-Ade-Openings':openingVersion}:{}),...(inline&&readyPacks.has(extraVersion)?{'X-Ade-Extra':extraVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
    markLatency(entry,'headersMs');
+   const timing=entry.timing;
+   timing.path=response.headers?.get('X-Ade-Path')||'unknown';
+   timing.trace=response.headers?.get('X-Ade-Trace');
+   timing.polls=Number(response.headers?.get('X-Ade-Polls')||0);
+   const metrics=response.headers?.get('Server-Timing')||'';
+   for(const [,key,value] of metrics.matchAll(/(gate|enqueue|queue|hostRound|collect|chat);dur=(\d+)/g)){
+    timing[key+'Ms']=Number(value);
+   }
+   if(timing.chatMs!==undefined)timing.outsideChatMs=Math.max(0,timing.headersMs-timing.chatMs);
    if(!response.ok){const result=await response.json().catch(()=>({}));throw Error(result.detail||'阿德暂时没能连接，请稍后重试');}
    if(response.headers?.get('Content-Type')==='application/x-ade-voice')response=await openReply(response,entry);
    const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',spoken=0,completed=false,queued=false,prerecorded=false;

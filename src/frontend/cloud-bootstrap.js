@@ -1,14 +1,15 @@
 (() => {
  window.adeReady=Promise.resolve();
  // Begin the normal health checks while later deferred scripts are loading.
- const probes=new Map();
- for(const path of ['/api/ade/chat','/api/ade/tts']){
-  probes.set(path,fetch(path,{cache:'no-store',signal:AbortSignal.timeout(6000)}).catch(()=>null));
- }
+ // One same-origin request warms the connection used for chat and speech.
+ const initial=fetch('/api/ade/chat',{headers:{'X-Ade-Probe':'both'},cache:'no-store',
+  signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():null).catch(()=>null);
+ const probes=new Map([['/api/ade/chat','ready'],['/api/ade/tts','voiceReady']]);
  window.adeTakeProbe=path=>{
-  const pending=probes.get(path);
+  const field=probes.get(path);
+  if(!field)return;
   probes.delete(path);
-  return pending;
+  return initial.then(data=>typeof data?.[field]==='boolean'?{ok:true,json:async()=>({ready:data[field]})}:null);
  };
  const embedded=new URLSearchParams(location.search).get('embed')==='1';
  if(embedded){document.documentElement.classList.add('ade-embedded');const css=document.createElement('link');css.rel='stylesheet';css.href='/ade-chat-assets/embed.css?v=20261130-chat-home';document.head.append(css);}

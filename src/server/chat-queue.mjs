@@ -1,3 +1,5 @@
+import {quickReply} from '../local-ai/quick-reply.mjs';
+import {preset,review} from './reply-review.mjs';
 import {voiceIdentity as identity,sharedVoiceKey as derive,seal,unseal} from './ade-voice-envelope.mjs';
 const intro='我是阿德，得体说的 AI 沟通伙伴。你可以跟我聊聊心事，也可以把难开口的话交给我，我们一起想想怎么说。';
 // Only exact stand-alone requests covered by the existing fixed answers.
@@ -22,6 +24,14 @@ async function live(db){
  return db.prepare('SELECT peer FROM ade_chat_host WHERE id=1 AND seen>?').bind(Date.now()-45000).first();
 }
 export async function chat(req,db,hash,preview=null){
+ const start=Date.now();
+ const trace=crypto.randomUUID();
+ const measures={};
+ function headers(path){
+  return {'X-Ade-Trace':trace,'X-Ade-Path':path,
+   'Server-Timing':Object.entries({...measures,chat:Date.now()-start}).map(([key,ms])=>key+';dur='+ms).join(', ')+', trace;desc="'+trace+'"',
+   'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store'};
+ }
  try {
   if(req.method==='GET')return json({ready:!!(db&&hash&&await live(db)),tts:false,asr:false});
   if(!db||!hash)return offline();
@@ -42,9 +52,12 @@ export async function chat(req,db,hash,preview=null){
   const rate=await db.prepare(`INSERT INTO ade_chat_rate(id,hits,expires) VALUES(?,1,?)
     ON CONFLICT(id) DO UPDATE SET hits=hits+1 WHERE hits<6 RETURNING hits`).bind(client,(bucket+1)*60000).first();
   if(!rate)return error('请歇一会儿，一分钟后再聊。',429);
-  const fixed=fixedReply(messages);
-  if(fixed)return new Response('data: '+JSON.stringify({delta:fixed})+'\n\ndata: {"done":true}\n\n',{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Ade-Fixed':'1'}});
-  const id=crypto.randomUUID(), ephemeral=await identity();
+  const basic=fixedReply(messages);
+  const candidate=!basic&&messages.length===1&&!preset(messages)?quickReply(messages):null;
+  const fixed=basic||(candidate&&review(candidate));
+  measures.gate=Date.now()-start;
+  if(fixed)return new Response('data: '+JSON.stringify({delta:fixed})+'\n\ndata: {"done":true}\n\n',{headers:{...headers(basic?'fixed':'template'),'X-Ade-Fixed':'1'}});
+  const id=trace, ephemeral=await identity();
   let key=await derive(ephemeral.privateKey,target.peer);
   const early=!!preview&&req.headers.get("Accept")==="application/x-ade-voice";
   let started=false;
@@ -54,11 +67,26 @@ export async function chat(req,db,hash,preview=null){
    SELECT ?,?,?,?,'waiting',? WHERE (SELECT COUNT(*) FROM ade_chat_job WHERE state IN ('working','waiting') AND expires>?)<4`)
    .bind(id,target.peer,ephemeral.publicKey,payload,end,now).run();
   if(!inserted.meta.changes)return busy();
+  const queued=Date.now();
+  measures.enqueue=queued-start-measures.gate;
+  let polls=0;
   try{
    while(Date.now()<end&&!req.signal.aborted){
-    await wait(Date.now()-now<6000?300:750);
-    const row=await db.prepare("SELECT (SELECT peer FROM ade_chat_host WHERE id=1) AS active,state,CASE WHEN state='done' OR substr(payload,1,5)='head:' THEN payload END AS result FROM ade_chat_job WHERE id=?").bind(id).first();
+    const age=Date.now()-queued;
+    await wait(age<1500?120:age<6000?260:650);
+    polls++;
+    const row=await db.prepare("SELECT (SELECT peer FROM ade_chat_host WHERE id=1) AS active,state,CASE WHEN state='done' OR substr(payload,18,5)='head:' OR substr(payload,1,5)='head:' THEN payload END AS result FROM ade_chat_job WHERE id=?").bind(id).first();
     if(!row||row.state==='failed')return offline();
+    const stamped=/^t(\d{13}):(\d{13}|0):/.exec(row.result||'');
+    if(stamped){
+     row.result=row.result.slice(stamped[0].length);
+     if(row.state==='done'&&Number(stamped[2])){
+      const claim=Number(stamped[1]),finish=Number(stamped[2]);
+      measures.queue=Math.max(0,claim-queued);
+      measures.hostRound=Math.max(0,finish-claim);
+      measures.collect=Math.max(0,Date.now()-finish);
+     }
+    }
     if(row.state!=='done'){
      if(early&&!started&&row.result?.startsWith('head:')){
       started=true;
@@ -76,7 +104,7 @@ export async function chat(req,db,hash,preview=null){
     }
     const delta=new TextDecoder().decode(await unseal(key,'reply:'+id,row.result));
     if(!delta.trim())return offline();
-    return new Response('data: '+JSON.stringify({delta})+'\n\ndata: {"done":true}\n\n',{headers:{'Server-Timing':'chat;dur='+(Date.now()-now),'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store'}});
+    return new Response('data: '+JSON.stringify({delta})+'\n\ndata: {"done":true}\n\n',{headers:{...headers('relay'),'X-Ade-Polls':String(polls)}});
    }
    return error('等待时间过长，请稍后重试。',504);
   }finally{await db.prepare('DELETE FROM ade_chat_job WHERE id=?').bind(id).run()}
@@ -93,24 +121,26 @@ export async function host(req,db,hash){
    await db.batch([db.prepare('DELETE FROM ade_chat_job WHERE expires<=?').bind(now),
     db.prepare('DELETE FROM ade_chat_rate WHERE expires<=?').bind(now),
     db.prepare('INSERT INTO ade_chat_host(id,peer,seen) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET peer=excluded.peer,seen=excluded.seen').bind(peer,now)]);
-   for(let i=0;i<22&&!req.signal.aborted;i++){
-    const job=await db.prepare(`UPDATE ade_chat_job SET state='working' WHERE id=(
+   // Working frames: t + 13-digit claim time + :0: + unmodified envelope.
+   // The final frame replaces 0 with receipt time. Never send this prefix to the host.
+   for(let i=0;i<38&&!req.signal.aborted;i++){
+    const job=await db.prepare(`UPDATE ade_chat_job SET state='working',payload='t'||CAST(? AS INTEGER)||':0:'||payload WHERE id=(
       SELECT id FROM ade_chat_job WHERE state='waiting' AND host=? AND expires>? ORDER BY expires LIMIT 1)
-      RETURNING id,peer,payload,expires`).bind(peer,Date.now()).first();
+      RETURNING id,peer,substr(payload,18) AS payload,expires`).bind(Date.now(),peer,Date.now()).first();
     if(job)return json({job});
-    await wait(480);
+    await wait(i<10?160:320);
    }
    return json({job:null});
   }
   if(op==='head'&&typeof id==='string'&&id.length===36&&typeof payload==='string'&&payload.length<=1024){
-   const updated=await db.prepare("UPDATE ade_chat_job SET payload=? WHERE id=? AND host=? AND state='working' AND expires>?")
+   const updated=await db.prepare("UPDATE ade_chat_job SET payload=CASE WHEN substr(payload,15,3)=':0:' THEN substr(payload,1,17) ELSE '' END||? WHERE id=? AND host=? AND state='working' AND expires>?")
     .bind('head:'+payload,id,peer,now).run();
    return json({accepted:!!updated.meta.changes});
   }
   if(!['done','failed'].includes(op)||typeof id!=='string'||id.length!==36||
     (op==='done'&&(typeof payload!=='string'||payload.length>20000)))return json({},400);
-  const updated=await db.prepare("UPDATE ade_chat_job SET state=?,payload=? WHERE id=? AND host=? AND state='working' AND expires>?")
-    .bind(op,op==='done'?payload:'',id,peer,now).run();
+  const updated=await db.prepare("UPDATE ade_chat_job SET state=?,payload=CASE WHEN substr(payload,15,3)=':0:' THEN substr(payload,1,15)||CAST(? AS INTEGER)||':' ELSE '' END||? WHERE id=? AND host=? AND state='working' AND expires>?")
+    .bind(op,now,op==='done'?payload:'',id,peer,now).run();
   return json({accepted:!!updated.meta.changes});
  }catch{return json({},503)}
 }
