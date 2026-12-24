@@ -184,29 +184,34 @@
   }
  }
  let pendingManifest=null,extraBuffer=0;
+const extraVersion='cc81fb2613c594ab37fa05a0005bd3c9dda5295463d267f995359c96f48d850e';
+const extraNames=["实在不好意思，", "我想跟你说声抱歉。", "想跟你商量一下，", "你可以先与同事沟通，", "你可以先给自己一些时间，", "你可以先冷静下来，", "你可以先与朋友沟通，", "你可以先与父母保持良好的沟通，", "你可以先和家人保持良好的沟通习惯，", "你可以先回顾一下今天的工作，", "你可以先通过日常交流和合作建立信任，"];
 const openingVersion='5c34a8c1df0c53358d0a12273e86d8cf6b8d75358c5ee966922bd4c9fac4d13a';
 const openingNames=['你方便跟我调班吗？','想跟你换个班，','您现在方便吗？','这段时间不好受吧？','想跟您商量一下，','谢谢你帮忙！','这次多亏你了，'];
  const deviceClips=new Map();
- let preload=null,voiceStop=null,draftReady=null;
- async function warmOpenings(){
-  if(preload||deviceClips.size||document.hidden||!$('#autoSpeak').checked||
+ const loading=new Set(),readyPacks=new Set();
+ let voiceStop=null,draftReady=null;
+ async function warmOpenings(extra=false){
+  const version=extra?extraVersion:openingVersion;
+  if(loading.has(version)||readyPacks.has(version)||document.hidden||!$('#autoSpeak').checked||
      navigator.connection?.saveData||!window.crypto?.subtle)return;
-  preload=true;
+  loading.add(version);
   try{
-   const response=await fetch('/voice-05/openings-'+openingVersion+'.bin',{
+   const response=await fetch('/voice-05/openings-'+version+'.bin',{
     cache:'force-cache',priority:'low',signal:AbortSignal.timeout(12000)});
    if(!response.ok)return;
    const data=await response.arrayBuffer();
-   const lengths=[76800,88320,111360,88320,69120,80640,92160];
+   const lengths=extra?[72960,76800,65280,122880,115200,99840,130560,161280,157440,145920,192000]:[76800,88320,111360,88320,69120,80640,92160];
    if(data.byteLength!==lengths.reduce((a,b)=>a+b,0))return;
    const hash=new Uint8Array(await window.crypto.subtle.digest('SHA-256',data));
-   if(Array.from(hash,x=>x.toString(16).padStart(2,'0')).join('')!==openingVersion)return;
+   if(Array.from(hash,x=>x.toString(16).padStart(2,'0')).join('')!==version)return;
    let offset=0;
-   openingNames.forEach((name,i)=>{
+   (extra?extraNames:openingNames).forEach((name,i)=>{
     deviceClips.set(name,new Uint8Array(data,offset,lengths[i]));
     offset+=lengths[i];
    });
-  }catch{}finally{preload=null;}
+   readyPacks.add(version);
+  }catch{}finally{loading.delete(version);}
  }
  const fixedClips=new Map();
  function loadManifest(){
@@ -433,7 +438,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   let answer='';controller=new AbortController();let failed=false;
   try{
    const inline=service.tts&&$('#autoSpeak').checked&&!document.hidden&&audioContext?.createBuffer;
-   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline&&deviceClips.size===openingNames.length?{'X-Ade-Openings':openingVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
+   let response=await fetch('/api/ade/chat',{method:'POST',headers:{'Content-Type':'application/json',...(inline&&readyPacks.has(openingVersion)?{'X-Ade-Openings':openingVersion}:{}),...(inline&&readyPacks.has(extraVersion)?{'X-Ade-Extra':extraVersion}:{}),Accept:inline?'application/x-ade-voice':'text/event-stream'},body:JSON.stringify({messages:requestHistory}),signal:controller.signal});
    markLatency(entry,'headersMs');
    if(!response.ok){const result=await response.json().catch(()=>({}));throw Error(result.detail||'阿德暂时没能连接，请稍后重试');}
    if(response.headers?.get('Content-Type')==='application/x-ade-voice')response=await openReply(response,entry);
@@ -512,7 +517,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   unlockAudio();
   if(busy||micStarting)return;
   if(!navigator.mediaDevices?.getUserMedia){setStatus('当前浏览器未开放麦克风，请用系统浏览器打开此 HTTPS 页面。');return;}
-  const epoch=++captureEpoch;micStarting=true;voiceStop=draftReady=null;listening=false;draftPrefix=input.value;partialText='';recordedPcm=[];recordedBytes=0;stopSpeech();controls();
+  const epoch=++captureEpoch;micStarting=true;void warmOpenings(true);voiceStop=draftReady=null;listening=false;draftPrefix=input.value;partialText='';recordedPcm=[];recordedBytes=0;stopSpeech();controls();
   try{
    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
    if(epoch!==captureEpoch){stream.getTracks().forEach(track=>track.stop());return;}
@@ -534,8 +539,8 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
  }
  function endVoice(){captureEpoch++;clearTimeout(finishTimer);clearTimeout(captureTimer);asrAbort?.abort();asrAbort=null;recordedPcm=[];recordedBytes=0;voiceMode=false;micStarting=false;recognitionFinishing=false;listening=false;const currentSocket=socket;socket=null;currentSocket?.close();if(microphone){microphone.source?.disconnect();microphone.worklet?.disconnect();microphone.stream.getTracks().forEach(t=>t.stop());microphone.context?.close();microphone=null;}controls();if(!busy&&!speechRunning)state('idle','我在这里，慢慢来');}
  $('#form').onsubmit=event=>{event.preventDefault();send(input.value);};input.onkeydown=event=>{if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();send(input.value);}};
- input.oninput=()=>{if(!input.value.trim())reviewPending=false;controls();};
- const holdVoice=window.AdeHoldToTalk.mount({button:$('#mic'),input,label:$('#micLabel'),status:setStatus,isBusy:()=>busy,onActive:active=>{voiceMode=active;if(active){voiceStop=draftReady=null;stopSpeech();state('listen','嗯，我在认真听');}else state('idle','我在这里，慢慢来');controls();},onFinish:()=>{voiceStop=performance.now();},onCommit:()=>{draftReady=performance.now();reviewPending=true;controls();}});
+ input.oninput=()=>{if(input.value.trim())void warmOpenings(true);if(!input.value.trim())reviewPending=false;controls();};
+ const holdVoice=window.AdeHoldToTalk.mount({button:$('#mic'),input,label:$('#micLabel'),status:setStatus,isBusy:()=>busy,onActive:active=>{voiceMode=active;if(active){void warmOpenings(true);voiceStop=draftReady=null;stopSpeech();state('listen','嗯，我在认真听');}else state('idle','我在这里，慢慢来');controls();},onFinish:()=>{voiceStop=performance.now();},onCommit:()=>{draftReady=performance.now();reviewPending=true;controls();}});
  $('#stop').onclick=()=>{holdVoice.cancel();if(voiceMode)reviewTranscript(partialText,'已停止录音，草稿已保留，请校对后点击发送。');else endVoice();controller?.abort();stopSpeech();setStatus('已停止；输入框中的文字可修改后手动发送。');};
  $('#autoSpeak').onchange=()=>{if($('#autoSpeak').checked){unlockAudio();void warmOpenings();}if(!$('#autoSpeak').checked){stopSpeech();resumeListening();}};
  $('#clear').onclick=()=>{if(busy)return;holdVoice.cancel();endVoice();stopSpeech();history=[];log.replaceChildren();addMessage('assistant','重新开始啦。今天有什么想和我聊的吗？');$('#prompts').hidden=false;input.value='';reviewPending=false;controls();setStatus('当前对话已清空。');};
