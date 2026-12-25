@@ -71,14 +71,63 @@
    return {open:Math.min(1,open*1.35),spread:lastSpread,round:lastRound,pose,press:pose==='pressed'?.32:0};
   };
  }
- window.adeSpeechFrame=()=>player?.face?.()??{open:0,spread:0};
+ window.adeSpeechFrame=()=>paused?{open:0,spread:0}:player?.face?.()??{open:0,spread:0};
  function state(mode,text){avatar.setState(mode);
   if(window.parent&&window.parent!==window)window.parent.postMessage({type:'ade-avatar-motion',mode,level:0},location.origin);
   $('#avatarCaption').textContent=text;$('#stateText').textContent=text;$('#stateDot').parentElement.classList.toggle('active',mode!=='idle');}
  let reading=null, replayTarget=null;
  const readControl=$('#readControl');
+ let paused=false, activeButton=null;
+ function attachPlayback(entry,button,label,start){
+  const stop=document.createElement('button');
+  stop.type='button';stop.className='replay';stop.textContent='■ 停止';
+  stop.hidden=true;stop.style.marginLeft='16px';
+  stop.onclick=()=>{if(activeButton===button)readControl.click();};
+  button.type='button';button.className='replay';
+  button.refresh=()=>{
+   const active=activeButton===button;
+   button.hidden=active&&!player;
+   button.textContent=active?(paused?'▶ 继续播放':'Ⅱ 暂停播放'):label;
+   button.disabled=!active&&(busy||voiceMode||micStarting);
+   stop.hidden=!active;
+  };
+  button.onclick=()=>{
+   if(activeButton===button)void togglePause();
+   else if(!busy&&!voiceMode&&!micStarting)start();
+  };
+  entry.article.append(button,stop);
+  button.refresh();
+ }
+ async function togglePause(){
+  const current=player,sequence=speechSequence;
+  if(!current||current.changing)return;
+  current.changing=true;
+  try{
+   const next=!paused;
+   if(current.device)next?window.speechSynthesis.pause():window.speechSynthesis.resume();
+   else await (next?audioContext.suspend():audioContext.resume());
+   if(sequence!==speechSequence||current!==player){
+    if(next&&!current.device&&audioContext.state==='suspended')await audioContext.resume();
+    return;
+   }
+   paused=next;
+   const message=paused?'朗读已暂停，可以继续播放或停止。':'正在朗读，可以随时暂停或停止。';
+   state(paused?'idle':'talk',paused?'朗读已暂停':'阿德正在回答…');
+   noteSpeech(speechEntry,message);setStatus(message);renderReadControl();
+  }catch{
+   if(sequence===speechSequence)setStatus('播放控制失败，请停止后重听。');
+  }finally{current.changing=false;}
+ }
+ function resetPause(){
+  if(!paused)return;
+  paused=false;
+  if(player?.device)window.speechSynthesis.resume();
+  else audioContext?.resume().catch(()=>{});
+ }
  function renderReadControl(){
   const active=speechRunning||speechTasks.length>0;
+  activeButton=active?reading?.playButton:null;
+  for(const button of log.querySelectorAll('button.replay'))button.refresh?.();
   readControl.hidden=!active&&!replayTarget;
   readControl.disabled=!active&&(busy||voiceMode||micStarting);
   readControl.classList.toggle('relisten',!active);
@@ -110,7 +159,7 @@
   entry.voiceNote.textContent=message;
   entry.voiceNote.hidden=!message;
  }
- function stopSpeech(){if(reading?.inline){reading.inline.pcm.cancel().catch(()=>{});reading.inline=null;}reading=null;replayTarget=null;speechSequence++;speechFailed=false;prefetchSpeech=null;speechAbort?.abort();speechAbort=null;speechTasks=[];noteSpeech(speechEntry,'');speechEntry=null;if(player){player.pause();player=null;}avatar.analyser=null;speechRunning=false;state('idle','我在这里，慢慢来');controls();}
+ function stopSpeech(){resetPause();if(reading?.inline){reading.inline.pcm.cancel().catch(()=>{});reading.inline=null;}reading=null;replayTarget=null;speechSequence++;speechFailed=false;prefetchSpeech=null;speechAbort?.abort();speechAbort=null;speechTasks=[];noteSpeech(speechEntry,'');speechEntry=null;if(player){player.pause();player=null;}avatar.analyser=null;speechRunning=false;state('idle','我在这里，慢慢来');controls();}
  function unlockAudio(){try{if(!audioContext){const Context=window.AudioContext||window.webkitAudioContext;audioContext=new Context();}audioContext.resume().catch(()=>{});const source=audioContext.createBufferSource();source.buffer=audioContext.createBuffer(1,1,22050);source.connect(audioContext.destination);source.start();}catch{}}
  function cleanSpeech(text){return text.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/[*#`]/g,'').trim();}
  function queueSpeech(text,entry=null,manual=false){
@@ -127,9 +176,14 @@
     replayTarget=entry;controls();
    }
   };
+  if(entry&&!entry.playButton){
+   entry.playButton=document.createElement('button');
+   attachPlayback(entry,entry.playButton,'▶ 重听',entry.replay);
+  }
   speechEntry=entry;
-  noteSpeech(entry,'正在准备阿德的 05 号声音，准备好会自动播放。');
+  if(!player)noteSpeech(entry,'正在准备阿德的 05 号声音，准备好会自动播放。');
   speechTasks.push(text);
+  renderReadControl();
    prefetchSpeech?.();
   consumeSpeech();
   return true;
@@ -421,8 +475,8 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
     faces.push({start,read:speechReader(block,start)});
     markLatency(entry,'decodeMs');source.start(start);
     if(!tail){
-     markLatency(entry,'playMs');renderReadControl();state('talk','阿德正在回答…');
-     noteSpeech(entry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');
+     markLatency(entry,'playMs');renderReadControl();if(!paused)state('talk','阿德正在回答…');
+     if(!paused){noteSpeech(entry,'阿德正在朗读。');setStatus('正在朗读，可以随时暂停或停止。');}
     }
     tail=start+block.duration;
     if(done)break;
@@ -430,7 +484,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
    await last;
   }finally{
    current.pause();analyser.disconnect();
-   if(player===current){player=null;renderReadControl();}
+   if(player===current){resetPause();player=null;renderReadControl();}
    if(avatar.analyser===analyser)avatar.analyser=null;
   }
  }
@@ -465,7 +519,7 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
      source.onended=resolve;
      try{const start=audioContext.currentTime;current.face=speechReader(buffer,start);source.start(start);markLatency(speechEntry,"playMs");renderReadControl();state('talk','阿德正在回答…');noteSpeech(speechEntry,'阿德正在朗读。');setStatus('正在朗读，可以随时停止。');}catch(error){reject(error);}
     });
-    try{await play;}finally{source.disconnect();analyser.disconnect();if(player===current){player=null;renderReadControl();}if(avatar.analyser===analyser)avatar.analyser=null;}
+    try{await play;}finally{source.disconnect();analyser.disconnect();if(player===current){resetPause();player=null;renderReadControl();}if(avatar.analyser===analyser)avatar.analyser=null;}
     if(sequence===speechSequence){prefetchSpeech();prefetchSpeech=null;}
    }
   }catch(error){
@@ -484,28 +538,27 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
   if(entry.deviceRead||!synthesis||!window.SpeechSynthesisUtterance)return;
   entry.deviceRead=true;
   const button=document.createElement('button');
-  button.type='button';button.className='replay';button.textContent='▷ 用设备声音朗读';
-  button.onclick=()=>{
+  const startDevice=()=>{
    if(busy||voiceMode||micStarting)return;
    stopSpeech();
-   reading={replay:button.onclick};
+   reading={replay:startDevice,playButton:button};
    const utterance=new window.SpeechSynthesisUtterance(cleanSpeech(text));
    utterance.lang='zh-CN';
    const voices=synthesis.getVoices();
    const voice=voices.find(v=>/^zh[-_](CN|Hans)/i.test(v.lang))||voices.find(v=>/^zh/i.test(v.lang));
    if(voice)utterance.voice=voice;
-   const current={pause:()=>synthesis.cancel()};
+   const current={device:true,pause:()=>synthesis.cancel()};
    const finish=message=>{
     if(player!==current)return;
-    player=null;reading=null;speechRunning=false;state('idle','还有什么想和我说的？');setStatus(message);controls();
+    resetPause();player=null;reading=null;speechRunning=false;state('idle','还有什么想和我说的？');setStatus(message);controls();
    };
-   utterance.onstart=()=>{if(player===current){state('talk','正在用设备声音朗读…');setStatus('正在用设备声音朗读，可以随时停止。');}};
+   utterance.onstart=()=>{if(player===current&&!paused){state('talk','正在用设备声音朗读…');setStatus('正在用设备声音朗读，可以随时停止。');}};
    utterance.onend=()=>finish('设备朗读完毕。');
    utterance.onerror=()=>finish('设备声音无法播放，请检查设备音量和中文语音设置。');
    player=current;speechRunning=true;controls();setStatus('正在启动设备声音…');
    try{synthesis.speak(utterance);}catch{finish('设备声音无法播放，请检查设备音量和中文语音设置。');}
   };
-  entry.article.append(button);
+  attachPlayback(entry,button,'▷ 用设备声音朗读',startDevice);
  }
  let voiceProbe=null;
  function ensureVoice(){
@@ -601,12 +654,6 @@ const openingNames=['你方便跟我调班吗？','想跟你换个班，','您�
     pendingVoice.then(ok=>{
      if(ok&&!failed&&!entry.muted&&$('#autoSpeak').checked&&!document.hidden)finishSpeech();
     });
-   }
-   if(queued&&!speechFailed){
-    const replay=document.createElement('button');
-    replay.type='button';replay.className='replay';replay.textContent='▶ 重听';
-    replay.onclick=()=>{if(!busy&&!voiceMode&&!micStarting)entry.replay();};
-    entry.article.append(replay);
    }
    if(!queued||speechFailed)addDeviceRead(entry,answer);
    if(!speechRunning&&!speechTasks.length&&!speechFailed)setStatus('回答完成，可以继续追问。');
